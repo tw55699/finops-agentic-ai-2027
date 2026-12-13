@@ -60,60 +60,98 @@ def build_zero_shot_prompt(snippet: TradeSnippet) -> str:
     )
 
 
+_SCALE_MULTIPLIERS: dict[str, Decimal] = {
+    "K": Decimal("1000"),
+    "M": Decimal("1000000"),
+    "MM": Decimal("1000000"),
+    "MN": Decimal("1000000"),
+    "MIO": Decimal("1000000"),
+    "B": Decimal("1000000000"),
+    "BN": Decimal("1000000000"),
+    "MRD": Decimal("1000000000"),
+}
+
+
 def parse_financial_decimal(value: Any) -> Decimal | None:
-    """Parse raw string/number into Decimal while handling comma/period traps safely."""
+    """Parse raw string/number into Decimal safely across multi-separator and scale formats."""
     if value is None:
         return None
     if isinstance(value, (int, Decimal)):
         return Decimal(str(value))
     if isinstance(value, float):
-        # Convert via str to avoid binary float artifacts, though strings are preferred
         return Decimal(str(value))
     if not isinstance(value, str):
         return None
 
-    cleaned = value.strip()
-    if not cleaned:
+    text = value.strip()
+    if not text:
         return None
 
-    # Strip common currency symbols/codes if model included them in numeric field
-    cleaned = re.sub(r"^(USD|GBP|EUR|[$£€])\s*", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"\s*(USD|GBP|EUR|[$£€])$", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"[^\d.,-]", "", cleaned)
+    # Detect optional trailing scale suffix attached to or right after the number (e.g. 1.25M, 250 K)
+    scale = Decimal("1")
+    suffix_match = re.search(
+        r"(?<![A-Z0-9])(MM|MN|MIO|MRD|BN|K|M|B)\b",
+        text.upper(),
+    )
+    if suffix_match:
+        token = suffix_match.group(1)
+        # Avoid treating standalone ISO currency codes like USD/GBP/EUR or ISINs as scale suffixes
+        if token in _SCALE_MULTIPLIERS and not re.search(r"\b(USD|GBP|EUR|CHF|JPY|CAD|AUD)\b", text.upper()):
+            scale = _SCALE_MULTIPLIERS[token]
+            text = text[: suffix_match.start()] + text[suffix_match.end() :]
+
+    # Strip currency symbols/codes and keep digits, separators, and sign
+    cleaned = re.sub(r"\b(USD|GBP|EUR|CHF|JPY|CAD|AUD)\b", "", text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"[$£€¥]", "", cleaned)
+    cleaned = re.sub(r"[^\d.,-]", "", cleaned).strip()
     if not cleaned or cleaned in {"-", ".", ","}:
         return None
+
+    sign = Decimal("-1") if cleaned.startswith("-") else Decimal("1")
+    cleaned = cleaned.lstrip("+-")
 
     has_dot = "." in cleaned
     has_comma = "," in cleaned
 
     if has_dot and has_comma:
-        # Whichever separator appears last is treated as decimal separator
+        # Whichever separator appears last is the decimal separator; earlier ones are thousands separators
         if cleaned.rfind(",") > cleaned.rfind("."):
             normalized = cleaned.replace(".", "").replace(",", ".")
         else:
             normalized = cleaned.replace(",", "")
     elif has_comma:
-        parts = cleaned.split(",")
-        # Single comma with 1-3 fractional digits -> decimal separator; else thousands
-        if len(parts) == 2 and 1 <= len(parts[1]) <= 3:
-            normalized = f"{parts[0]}.{parts[1]}"
-        else:
+        comma_count = cleaned.count(",")
+        if comma_count > 1:
+            # Multiple commas (e.g. 1,250,000) -> thousands separators
             normalized = cleaned.replace(",", "")
-    elif has_dot:
-        parts = cleaned.split(".")
-        # Single dot with 3 digits and no decimal fraction -> thousands separator (e.g. 4.250)
-        if len(parts) == 2 and len(parts[1]) == 3 and parts[0] != "0":
-            normalized = f"{parts[0]}{parts[1]}"
         else:
-            normalized = cleaned
+            _, frac = cleaned.split(",", 1)
+            # Single comma with 1-2 fractional digits is standard decimal (e.g. 1250,00 or 318,90);
+            # 3 digits is ambiguous (10,000 vs 1,250) -> treat 3-digit single comma as thousands separator
+            if len(frac) in (1, 2):
+                normalized = f"{cleaned.replace(',', '.', 1)}"
+            else:
+                normalized = cleaned.replace(",", "")
+    elif has_dot:
+        dot_count = cleaned.count(".")
+        if dot_count > 1:
+            # Multiple dots (e.g. 1.250.000) -> thousands separators
+            normalized = cleaned.replace(".", "")
+        else:
+            int_part, frac_part = cleaned.split(".", 1)
+            # Single dot with exactly 3 digits and non-zero leading integer (e.g. 4.250) -> EU thousands
+            if len(frac_part) == 3 and int_part not in {"", "0"}:
+                normalized = f"{int_part}{frac_part}"
+            else:
+                normalized = cleaned
     else:
         normalized = cleaned
 
     try:
-        return Decimal(normalized)
+        return sign * Decimal(normalized) * scale
     except InvalidOperation:
         return None
-
+    
 
 def _extract_json_object(raw_text: str) -> tuple[dict[str, Any] | None, str | None]:
     text = raw_text.strip()

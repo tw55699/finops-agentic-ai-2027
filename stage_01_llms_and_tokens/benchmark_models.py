@@ -17,7 +17,7 @@ from stage_01_llms_and_tokens.fee_parser_zero_shot import (
 )
 from stage_01_llms_and_tokens.temperature_benchmarks import TEMPERATURES, run_zero_drift_check
 
-OUTPUT_DIR = Path(__file__).resolve().parent
+OUTPUT_DIR = Path(__file__).resolve().parent / "results"
 
 
 @dataclass(frozen=True)
@@ -192,6 +192,7 @@ def main() -> None:
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     out_path = OUTPUT_DIR / f"benchmark_results_{stamp}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     print(f"Saved Stage 1 benchmark report to: {out_path}")
