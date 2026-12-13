@@ -83,7 +83,7 @@ MT541_AND_FEE_FIXTURES: list[TradeSnippet] = [
         expected_amount=Decimal("1250.00"),
         expected_currency="GBP",
         expected_isin="US5949181045",
-        trap_notes="Period thousands separator + comma decimal on fee (£1.250,00); tests decimal parsing without inflating scale.",
+    trap_notes="Period thousands separator + comma decimal on fee (£1.250,00); tests decimal parsing without inflating scale.",
     ),
     TradeSnippet(
         trade_id="FEE-002",
@@ -98,6 +98,19 @@ MT541_AND_FEE_FIXTURES: list[TradeSnippet] = [
         expected_isin=None,
         trap_notes="Dot in 4.250 acts as thousands separator in EU format while comma in 318,90 is decimal.",
     ),
+    TradeSnippet(
+            trade_id="FEE-003",
+            message_type="FEE_FEED",
+            raw_text=(
+                "CUSTODIAN RECON FEE :: REF 99402 :: ACCT FRA-OPS-02 :: "
+                "SHARES 500 :: AMOUNT 318,90 €"
+            ),
+            expected_quantity=Decimal("500"),
+            expected_amount=Decimal("318.90"),
+            expected_currency="EUR",
+            expected_isin=None,
+            trap_notes="Trailing euro symbol after comma decimal (318,90 €); tests right-side currency placement with EU decimal.",
+        ),
 ]
 
 
