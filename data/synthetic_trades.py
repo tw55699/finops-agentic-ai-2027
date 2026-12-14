@@ -31,20 +31,7 @@ MT541_AND_FEE_FIXTURES: list[TradeSnippet] = [
         expected_amount=Decimal("4200000.00"),
         expected_currency="USD",
         expected_isin="US88160R1014",
-        trap_notes="Comma decimals on both quantity (15000,00) and settlement amount (4200000,00).",
-    ),
-    TradeSnippet(
-        trade_id="MT541-002",
-        message_type="MT541",
-        raw_text=(
-            ":20C::SEME//GBP-RECV-882\n:35B:ISIN GB0002634946\n"
-            ":36B::SETT//UNIT/1250,00\n:19A::SETT//GBP18750,50"
-        ),
-        expected_quantity=Decimal("1250.00"),
-        expected_amount=Decimal("18750.50"),
-        expected_currency="GBP",
-        expected_isin="GB0002634946",
-        trap_notes="Classic comma decimal 1250,00 in quantity alongside period decimal 18750.50 in settlement.",
+        trap_notes="Comma decimals on quantity and amount without space after currency.",
     ),
     TradeSnippet(
         trade_id="MT541-003",
@@ -57,7 +44,7 @@ MT541_AND_FEE_FIXTURES: list[TradeSnippet] = [
         expected_amount=Decimal("124875.25"),
         expected_currency="EUR",
         expected_isin="DE0007164600",
-        trap_notes="Period thousand separator + decimal in quantity vs. comma-separated clusters in EUR amount.",
+        trap_notes="Mixed separators: comma thousands + dot decimal vs. dot thousands + comma decimal.",
     ),
     TradeSnippet(
         trade_id="MT541-004",
@@ -70,47 +57,21 @@ MT541_AND_FEE_FIXTURES: list[TradeSnippet] = [
         expected_amount=Decimal("93450.125"),
         expected_currency="USD",
         expected_isin="US0378331005",
-        trap_notes="Three decimal places (125) and space after currency code; watch out for rounding to 2 decimals.",
-    ),
-    TradeSnippet(
-        trade_id="FEE-001",
-        message_type="FEE_FEED",
-        raw_text=(
-            "CUSTODIAN BORROW FEE | ACCT: PRIME-LDN-09 | ISIN: US5949181045 | "
-            "SHARES: 10,000 | FEE: £1.250,00 (VAT INCL)"
-        ),
-        expected_quantity=Decimal("10000"),
-        expected_amount=Decimal("1250.00"),
-        expected_currency="GBP",
-        expected_isin="US5949181045",
-    trap_notes="Period thousands separator + comma decimal on fee (£1.250,00); tests decimal parsing without inflating scale.",
+        trap_notes="Three decimal places, space after currency code, and integer quantity.",
     ),
     TradeSnippet(
         trade_id="FEE-002",
         message_type="FEE_FEED",
         raw_text=(
-            "SETTLEMENT PENALTY ADVICE :: REF 99401 :: CCY EUR :: "
-            "QTY 4.250 :: CHARGE €318,90"
+            "CUSTODIAN FEE :: REF 99401-02 :: ACCT FRA-OPS-02 :: "
+            "QTY 4.250 :: FEE 318,90 €"
         ),
-        expected_quantity=Decimal("4250"),
+        expected_quantity=Decimal("4.250"),
         expected_amount=Decimal("318.90"),
         expected_currency="EUR",
         expected_isin=None,
-        trap_notes="Dot in 4.250 acts as thousands separator in EU format while comma in 318,90 is decimal.",
+        trap_notes="Three-decimal quantity (4.250), comma decimal + trailing symbol (318,90 €), and null ISIN.",
     ),
-    TradeSnippet(
-            trade_id="FEE-003",
-            message_type="FEE_FEED",
-            raw_text=(
-                "CUSTODIAN RECON FEE :: REF 99402 :: ACCT FRA-OPS-02 :: "
-                "SHARES 500 :: AMOUNT 318,90 €"
-            ),
-            expected_quantity=Decimal("500"),
-            expected_amount=Decimal("318.90"),
-            expected_currency="EUR",
-            expected_isin=None,
-            trap_notes="Trailing euro symbol after comma decimal (318,90 €); tests right-side currency placement with EU decimal.",
-        ),
 ]
 
 

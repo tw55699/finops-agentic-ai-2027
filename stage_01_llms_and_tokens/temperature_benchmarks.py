@@ -8,12 +8,6 @@ from typing import Protocol
 TEMPERATURES: tuple[float, ...] = (0.0, 0.3, 0.7)
 
 
-class CompletionFn(Protocol):
-    def __call__(self, prompt: str, temperature: float) -> tuple[str, int, int]:
-        """Execute a prompt at a temperature and return (output_text, prompt_tokens, completion_tokens)."""
-        ...
-
-
 @dataclass(frozen=True)
 class BenchmarkSample:
     model: str

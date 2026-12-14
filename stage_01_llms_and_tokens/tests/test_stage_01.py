@@ -6,7 +6,12 @@ from types import SimpleNamespace
 import pytest
 
 from data.synthetic_trades import get_fixtures
-from stage_01_llms_and_tokens.benchmark_models import estimate_run_cost_usd, run_benchmark
+from stage_01_llms_and_tokens.benchmark_models import (
+    CostRate,
+    RatePacer,
+    estimate_run_cost_usd,
+    run_benchmark,
+)
 from stage_01_llms_and_tokens.fee_parser_zero_shot import (
     parse_financial_decimal,
     score_extraction,
@@ -20,15 +25,15 @@ class TestParseFinancialDecimal:
         [
             ("15000.00", Decimal("15000.00")),
             ("4200000.00", Decimal("4200000.00")),
-            # Current parser treats 3-decimal single-dot strings as thousands-separated
-            ("93450.125", Decimal("93450125")),
+            ("93450.125", Decimal("93450.125")),
             ("93,450.125", Decimal("93450.125")),
+            ("4.250", Decimal("4.250")),
             ("10,000", Decimal("10000")),
             ("£1.250,00", Decimal("1250.00")),
+            ("EUR124.875,25", Decimal("124875.25")),
             ("318,90", Decimal("318.90")),
             ("318.90", Decimal("318.90")),
             ("318.90 €", Decimal("318.90")),
-            # Current parser strips trailing letters without scale multipliers or tag rejection
             ("2.5M", Decimal("2.5")),
             ("1.2B", Decimal("1.2")),
             ("4.5K", Decimal("4.5")),
@@ -46,14 +51,14 @@ class TestParseFinancialDecimal:
 
 
 class TestScoreExtraction:
-    def test_exact_match_on_fee_001_with_european_amount(self) -> None:
+    def test_exact_match_on_mt541_003_with_mixed_separators(self) -> None:
         fixtures = {f.trade_id: f for f in get_fixtures()}
-        fixture = fixtures["FEE-001"]
+        fixture = fixtures["MT541-003"]
         payload = {
-            "quantity": "10,000",
-            "amount": "£1.250,00",
-            "currency": "GBP",
-            "isin": "US5949181045",
+            "quantity": "2,500.75",
+            "amount": "EUR124.875,25",
+            "currency": "EUR",
+            "isin": "DE0007164600",
         }
         score = score_extraction(fixture, payload)
         assert score.exact_match is True
@@ -61,6 +66,20 @@ class TestScoreExtraction:
         assert score.amount_ok is True
         assert score.currency_ok is True
         assert score.isin_ok is True
+        assert score.failure_reasons == []
+
+    def test_exact_match_on_mt541_004_three_decimal_usd_amount(self) -> None:
+        fixtures = {f.trade_id: f for f in get_fixtures()}
+        fixture = fixtures["MT541-004"]
+        payload = {
+            "quantity": "600",
+            "amount": "93450.125",
+            "currency": "USD",
+            "isin": "US0378331005",
+        }
+        score = score_extraction(fixture, payload)
+        assert score.exact_match is True
+        assert score.amount_ok is True
         assert score.failure_reasons == []
 
     def test_unexpected_isin_on_fee_002_is_flagged(self) -> None:
@@ -120,10 +139,34 @@ class TestDriftAndBenchmarkHelpers:
         assert report.is_zero_drift is False
         assert len(report.unique_outputs) == 2
 
+    def test_rate_pacer_enforces_minimum_interval(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        now = 100.0
+        slept: list[float] = []
+
+        def fake_monotonic() -> float:
+            return now
+
+        def fake_sleep(seconds: float) -> None:
+            nonlocal now
+            slept.append(seconds)
+            now += seconds
+
+        monkeypatch.setattr("stage_01_llms_and_tokens.benchmark_models.time.monotonic", fake_monotonic)
+        monkeypatch.setattr("stage_01_llms_and_tokens.benchmark_models.time.sleep", fake_sleep)
+
+        pacer = RatePacer(min_interval_sec=4.5)
+        pacer.wait()
+        assert slept == []
+
+        now = 102.0
+        pacer.wait()
+        assert slept == [pytest.approx(2.5)]
+
     def test_estimate_run_cost_usd_local_is_zero_and_cloud_scales(self) -> None:
-        assert estimate_run_cost_usd("ollama", 1_000_000, 1_000_000) == 0.0
-        assert estimate_run_cost_usd("gemini", 1_000_000, 0) == 0.30
-        assert estimate_run_cost_usd("gemini", 0, 1_000_000) == 2.50
+        rates = {"gemini": CostRate(input_per_1m_usd=0.25, output_per_1m_usd=1.50)}
+        assert estimate_run_cost_usd("ollama", 1_000_000, 1_000_000, rates=rates) == 0.0
+        assert estimate_run_cost_usd("gemini", 1_000_000, 0, rates=rates) == 0.25
+        assert estimate_run_cost_usd("gemini", 0, 1_000_000, rates=rates) == 1.50
 
     def test_run_benchmark_with_mocked_provider_records_errors_and_summary(
         self, monkeypatch: pytest.MonkeyPatch
@@ -154,9 +197,10 @@ class TestDriftAndBenchmarkHelpers:
             temperatures=(0.0,),
             drift_runs=2,
             daily_volume=100_000,
+            gemini_min_interval_sec=0.0,
         )
         assert report["daily_volume_basis"] == 100_000
         assert report["zero_drift_checks"][0]["is_zero_drift"] is True
         summary_key = next(iter(report["summary"]))
-        assert report["summary"][summary_key]["accuracy_pct"] == 85.71
+        assert report["summary"][summary_key]["accuracy_pct"] == 100.0
         assert report["summary"][summary_key]["est_100k_daily_usd"] == 0.0

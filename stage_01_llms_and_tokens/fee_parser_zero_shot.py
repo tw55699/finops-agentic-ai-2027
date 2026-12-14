@@ -14,14 +14,14 @@ from data.synthetic_trades import TradeSnippet
 
 DEFAULT_OLLAMA_URL = "http://localhost:11434/api/chat"
 DEFAULT_OLLAMA_MODEL = "llama3.2:1b"
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite"
 
 SYSTEM_INSTRUCTION = (
     "You are a financial operations trade and fee parser. "
     "Extract fields accurately without rounding or converting currency scale. "
     "Return ONLY valid JSON with keys: "
     '{"quantity": string|null, "amount": string|null, "currency": string|null, "isin": string|null}. '
-    "Keep exact digits and decimal places as numeric strings (e.g. \"15000.00\", \"93450.125\", \"1250.00\")."
+    "Keep exact digits and decimal places as numeric strings (e.g. \"15000.00\", \"93450.125\", \"318.90\")."
 )
 
 
@@ -60,18 +60,6 @@ def build_zero_shot_prompt(snippet: TradeSnippet) -> str:
     )
 
 
-_SCALE_MULTIPLIERS: dict[str, Decimal] = {
-    "K": Decimal("1000"),
-    "M": Decimal("1000000"),
-    "MM": Decimal("1000000"),
-    "MN": Decimal("1000000"),
-    "MIO": Decimal("1000000"),
-    "B": Decimal("1000000000"),
-    "BN": Decimal("1000000000"),
-    "MRD": Decimal("1000000000"),
-}
-
-
 def parse_financial_decimal(value: Any) -> Decimal | None:
     """Parse raw string/number into Decimal safely across multi-separator and scale formats."""
     if value is None:
@@ -86,19 +74,6 @@ def parse_financial_decimal(value: Any) -> Decimal | None:
     text = value.strip()
     if not text:
         return None
-
-    # Detect optional trailing scale suffix attached to or right after the number (e.g. 1.25M, 250 K)
-    scale = Decimal("1")
-    suffix_match = re.search(
-        r"(?<![A-Z0-9])(MM|MN|MIO|MRD|BN|K|M|B)\b",
-        text.upper(),
-    )
-    if suffix_match:
-        token = suffix_match.group(1)
-        # Avoid treating standalone ISO currency codes like USD/GBP/EUR or ISINs as scale suffixes
-        if token in _SCALE_MULTIPLIERS and not re.search(r"\b(USD|GBP|EUR|CHF|JPY|CAD|AUD)\b", text.upper()):
-            scale = _SCALE_MULTIPLIERS[token]
-            text = text[: suffix_match.start()] + text[suffix_match.end() :]
 
     # Strip currency symbols/codes and keep digits, separators, and sign
     cleaned = re.sub(r"\b(USD|GBP|EUR|CHF|JPY|CAD|AUD)\b", "", text, flags=re.IGNORECASE)
@@ -138,17 +113,13 @@ def parse_financial_decimal(value: Any) -> Decimal | None:
             # Multiple dots (e.g. 1.250.000) -> thousands separators
             normalized = cleaned.replace(".", "")
         else:
-            int_part, frac_part = cleaned.split(".", 1)
-            # Single dot with exactly 3 digits and non-zero leading integer (e.g. 4.250) -> EU thousands
-            if len(frac_part) == 3 and int_part not in {"", "0"}:
-                normalized = f"{int_part}{frac_part}"
-            else:
-                normalized = cleaned
+            # Default to standard decimal point so 4.250 -> 4.250 and 93450.125 -> 93450.125
+            normalized = cleaned
     else:
         normalized = cleaned
 
     try:
-        return sign * Decimal(normalized) * scale
+        return sign * Decimal(normalized)
     except InvalidOperation:
         return None
     
