@@ -8,7 +8,7 @@ An end-to-end 6-stage engineering architecture for autonomous fund reconciliatio
 
 | Stage | Focus | Core Deliverables & Controls |
 | :---- | :---- | :---- |
-| **Stage 1** *(Completed)* | **LLMs, Tokens & Financial Determinism** | Zero-shot trade/fee extraction, temperature & zero-drift checks, `429`/`503` retry backoff, local vs. cloud benchmarks |
+| **Stage 1** *(Completed)* | **LLMs, Tokens & Financial Determinism** | Shared resilient Gemini client, zero-shot trade/fee extraction, temperature & zero-drift checks, `429`/`503` retry backoff, local vs. cloud benchmarks |
 | **Stage 2** *(Next)* | **Deterministic Tools & Schemas** | Pydantic v2 validation & normalization, `decimal.Decimal` arithmetic, SQLite ledger, SHA-256 audit log |
 | **Stage 3** | **Bounded Investigations** | Step-bounded investigation loops and Model Context Protocol (MCP) read-only database/file queries |
 | **Stage 4** | **Compliance Engine** | Hybrid RAG (vector \+ BM25 \+ reranking) over investment mandates with exact clause citations |
@@ -19,26 +19,39 @@ An end-to-end 6-stage engineering architecture for autonomous fund reconciliatio
 
 ## Current Baseline (Stage 1\)
 
-* **Cloud Engine:** `gemini-3.5-flash-lite` (`$0.30` input / `$2.50` output per 1M tokens) configured via `GEMINI_API_KEY` and `GEMINI_MODEL`.  
+* **Cloud Engine:** `gemini-3.5-flash-lite` (`$0.30` input / `$2.50` output per 1M tokens) configured via `GEMINI_API_KEY` and `GEMINI_MODEL`, powered by `shared/gemini_client.py` (`RatePacer`, error classification, and exponential retry backoff).  
 * **Local Models (via Ollama):** `llama3.2:1b` as the lightweight default for constrained memory (8 GB RAM) and fast local checks, with `llama3.2:3b` available as an optional higher-reasoning local alternative. Always set `OLLAMA_KEEP_ALIVE=0` so weights unload immediately after inference.  
-* **Benchmarks & Drift:** Verified across `T = 0.0, 0.3, 0.7` and 10-run zero-drift checks on `MT541` and `FEE_FEED` fixtures (`100.0%` exact match on `gemini-3.5-flash-lite`, `50.0%` on `llama3.2:3b`, and `0.0%` on `llama3.2:1b`).
+* **Benchmarks & Drift:** Verified across `T = 0.0, 0.3, 0.7` and 10-run zero-drift checks on `MT541` and `FEE_FEED` fixtures (`100.0%` exact match on `gemini-3.5-flash-lite`, `50.0%` on `llama3.2:3b`, and `0.0%` on `llama3.2:1b`), backed by 41 passing offline unit tests.
 
 ---
 
 ## Repository Layout
 
-Current Stage 1 & documentation files are in place; `data/` and `stage_02_` through `stage_06_` show the planned full architecture from `docs/S00_6_Stage_Master_Plan.md`:
+Current shared utilities, Stage 1 modules, fixtures, and documentation are in place; `stage_02_` through `stage_06_` show the planned full architecture from `docs/S00_6_Stage_Master_Plan.md`:
 
 ```
 finops-agentic-ai-2027/
 ├── .gitignore
 ├── README.md
 ├── requirements.txt
+├── shared/                              # [Implemented] Shared transport & resilience utilities
+│   ├── __init__.py
+│   ├── gemini_client.py
+│   └── tests/
+│       └── test_gemini_client.py
+├── data/                                # [Implemented / Expanding] Synthetic fixtures & mandates
+│   ├── synthetic_trades.py
+│   ├── sample_mandates/
+│   │   ├── institutional_growth_mandate.md
+│   │   └── global_macro_liquidity_mandate.md
+│   └── raw_custodian_feeds/
+│       ├── swift_mt940_sample.txt
+│       └── broker_statement_corrupt.csv
 ├── docs/
 │   ├── S00_6_Stage_Master_Plan.md
 │   ├── S00_Setup_and_Configuration_Guide.md
 │   └── S01_LLMs_and_Tokens.md
-├── stage_01_llms_and_tokens/          # [Implemented] Stage 1 baseline
+├── stage_01_llms_and_tokens/            # [Implemented] Stage 1 baseline
 │   ├── __init__.py
 │   ├── token_counter.py
 │   ├── fee_parser_zero_shot.py
@@ -47,14 +60,6 @@ finops-agentic-ai-2027/
 │   ├── results/
 │   └── tests/
 │       └── test_stage_01.py
-├── data/                                # [Planned] Fixtures, mandates & raw feeds
-│   ├── synthetic_trades.py
-│   ├── sample_mandates/
-│   │   ├── institutional_growth_mandate.md
-│   │   └── global_macro_liquidity_mandate.md
-│   └── raw_custodian_feeds/
-│       ├── swift_mt940_sample.txt
-│       └── broker_statement_corrupt.csv
 ├── stage_02_structured_outputs_tools/   # [Planned - Next]
 │   ├── __init__.py
 │   ├── schemas.py
@@ -117,10 +122,10 @@ $env:GEMINI_API_KEY = "YOUR_REAL_GEMINI_API_KEY"
 $env:GEMINI_MODEL = "gemini-3.5-flash-lite"
 ```
 
-3. **Run offline Stage 1 tests:**
+3. **Run offline shared & Stage 1 tests (41 tests):**
 
 ```
-python -m pytest stage_01_llms_and_tokens/tests/test_stage_01.py -v
+python -m pytest shared/tests/test_gemini_client.py stage_01_llms_and_tokens/tests/test_stage_01.py -v
 ```
 
 4. **Run the Stage 1 benchmark:**
