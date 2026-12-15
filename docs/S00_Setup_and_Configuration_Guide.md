@@ -38,9 +38,7 @@ python -m pip install -r requirements.txt
 python -m pip install google-genai pytest
 ```
 
- 
-
-> **Tip:** Always invoke Python and `pytest` via `python -m ...` (for example, `python -m pytest`) so you explicitly execute the `.venv` interpreter rather than a global or missing `PATH` entry point.
+> **Tip:** Always invoke Python and `pytest` via `python -m ...` (for example, `python -m pytest`) so you explicitly execute the `.venv` interpreter rather than a global or missing `PATH` entry point. Project root discovery (`rootdir`) is anchored at `.` (`finops-agentic-ai-2027`) so `shared/` and stage modules import cleanly.
 
 ---
 
@@ -57,8 +55,6 @@ $env:GEMINI_API_KEY = "YOUR_REAL_GEMINI_API_KEY"
 $env:GEMINI_MODEL = "gemini-3.5-flash-lite"
 ```
 
- 
-
 ### Checking Configuration in PowerShell
 
 ```
@@ -67,10 +63,8 @@ Write-Host "Session GEMINI_MODEL: $env:GEMINI_MODEL"
 Write-Host "User GEMINI_MODEL: $([Environment]::GetEnvironmentVariable('GEMINI_MODEL', 'User'))"
 
 # Verify effective model resolved by Python
-python -c "import os; from stage_01_llms_and_tokens.fee_parser_zero_shot import DEFAULT_GEMINI_MODEL; print('Effective model:', os.getenv('GEMINI_MODEL', DEFAULT_GEMINI_MODEL))"
+python -c "import os; from shared.gemini_client import DEFAULT_GEMINI_MODEL; print('Effective model:', os.getenv('GEMINI_MODEL', DEFAULT_GEMINI_MODEL))"
 ```
-
- 
 
 ### Security & `.gitignore` Hygiene
 
@@ -87,15 +81,11 @@ python -c "import os; from stage_01_llms_and_tokens.fee_parser_zero_shot import 
 python -c "import os; from google import genai; client = genai.Client(api_key=os.getenv('GEMINI_API_KEY') or os.getenv('GOOGLE_API_KEY')); resp = client.models.generate_content(model=os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite'), contents='Reply with OK'); print('Text:', resp.text.strip(), '| Model version:', getattr(resp, 'model_version', 'unknown'))"
 ```
 
- 
-
 ### Test Local Ollama Daemon
 
 ```
 ollama list
 ```
-
- 
 
 ---
 
@@ -109,25 +99,23 @@ $env:GEMINI_MODEL = "gemini-3.5-flash-lite"
 python -m stage_01_llms_and_tokens.benchmark_models --providers ollama gemini --ollama-model llama3.2:1b --gemini-model gemini-3.5-flash-lite --drift-runs 10
 ```
 
- 
+You can also run a single provider or quick drift check (such as `--providers gemini --drift-runs 1`).
 
 What this executes:
 
-1. Runs a **10-run zero-drift check** on a baseline fixture (`MT541-001`) for each configured provider.  
-2. Sweeps across temperatures (`0.0`, `0.3`, `0.7`) over synthetic trade/fee fixtures (`MT541-*` and `FEE-*`) using resilient retry/backoff handling (`60.0s` cap) for transient `429` and `503` responses.  
+1. Runs a zero-drift check (`--drift-runs`, default `10`) on a baseline fixture (`MT541-001`) for each configured provider.  
+2. Sweeps across temperatures (`0.0`, `0.3`, `0.7`) over synthetic trade/fee fixtures (`MT541-*` and `FEE-*`) using resilient retry/backoff handling (`60.0s` cap) for transient `429` and `503` responses via `shared/gemini_client.py`.  
 3. Records exact accuracy, latency (`ms`), token counts, and projected 100,000-confirmation daily cost estimates to `stage_01_llms_and_tokens/results/`.
 
 ---
 
 ## 6\. Running Unit & Regression Tests
 
-Execute the Stage 1 test suite offline (using mocks so no live API quota or Ollama daemon is required):
+Execute the combined shared Gemini client and Stage 1 test suites offline (41 tests total using mocks so no live API quota or Ollama daemon is required):
 
 ```
-python -m pytest stage_01_llms_and_tokens/tests/test_stage_01.py -v
+python -m pytest shared/tests/test_gemini_client.py stage_01_llms_and_tokens/tests/test_stage_01.py -v
 ```
-
- 
 
 ---
 

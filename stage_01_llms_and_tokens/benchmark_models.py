@@ -3,18 +3,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import random
-import re
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from data.synthetic_trades import TradeSnippet, get_fixtures
+from shared.gemini_client import RatePacer
 from stage_01_llms_and_tokens.fee_parser_zero_shot import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_OLLAMA_MODEL,
-    ModelCallResult,
     call_gemini_zero_shot,
     call_ollama_zero_shot,
     score_extraction,
@@ -37,75 +35,6 @@ DEFAULT_RATES: dict[str, CostRate] = {
 }
 
 
-class RatePacer:
-    """Enforces a minimum gap between calls so bursts stay under RPM limits."""
-
-    def __init__(self, min_interval_sec: float) -> None:
-        self.min_interval_sec = max(0.0, min_interval_sec)
-        self._last_call_monotonic: float | None = None
-
-    def wait(self) -> None:
-        if self.min_interval_sec <= 0.0:
-            return
-        now = time.monotonic()
-        if self._last_call_monotonic is not None:
-            elapsed = now - self._last_call_monotonic
-            remaining = self.min_interval_sec - elapsed
-            if remaining > 0:
-                time.sleep(remaining)
-        self._last_call_monotonic = time.monotonic()
-
-
-def _extract_retry_delay_sec(err_text: str) -> float | None:
-    """Pulls retry delay (e.g. '33.7s' or 'retryDelay': '33s') from 429 text if present."""
-    match = re.search(
-        r"(?:retry in|retryDelay[\"']?\s*[:=]\s*[\"']?)(\d+(?:\.\d+)?)s",
-        err_text,
-        re.IGNORECASE,
-    )
-    if not match:
-        return None
-    return float(match.group(1))
-
-
-def call_gemini_resilient(
-    fixture: TradeSnippet,
-    model: str,
-    temperature: float,
-    pacer: RatePacer,
-    max_retries: int = 3,
-    base_backoff_sec: float = 8.0,
-    max_retry_delay_sec: float = 60.0,
-) -> ModelCallResult:
-    """Calls Gemini with rate pacing and retry/backoff on transient 429 and 503 errors."""
-    last_result: ModelCallResult | None = None
-    for attempt in range(max_retries + 1):
-        pacer.wait()
-        result = call_gemini_zero_shot(fixture, model=model, temperature=temperature)
-        last_result = result
-
-        err_msg = result.parse_error or ""
-        is_retryable = any(
-            token in err_msg
-            for token in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE")
-        )
-        if not is_retryable or attempt == max_retries:
-            return result
-
-        hinted_wait = _extract_retry_delay_sec(err_msg)
-        jitter = random.uniform(0.5, 2.0)
-        base_wait = hinted_wait if hinted_wait is not None else base_backoff_sec * (2**attempt)
-        sleep_for = min(base_wait, max_retry_delay_sec) + jitter
-        print(
-            f"[retry backoff] model={model} fixture={fixture.trade_id} T={temperature} "
-            f"attempt={attempt + 1}/{max_retries} -> sleeping {sleep_for:.1f}s"
-        )
-        time.sleep(sleep_for)
-
-    assert last_result is not None
-    return last_result
-
-
 def estimate_run_cost_usd(
     provider: str,
     prompt_tokens: int,
@@ -117,6 +46,30 @@ def estimate_run_cost_usd(
         completion_tokens / 1_000_000
     ) * rate.output_per_1m_usd
     return round(cost, 8)
+
+
+def _invoke_provider(
+    provider: str,
+    fixture: TradeSnippet,
+    model_name: str,
+    temperature: float,
+    gemini_pacer: RatePacer,
+    gemini_max_retries: int,
+):
+    if provider == "ollama":
+        return call_ollama_zero_shot(
+            fixture,
+            model=model_name,
+            temperature=temperature,
+            keep_alive=0,
+        )
+    return call_gemini_zero_shot(
+        fixture,
+        model=model_name,
+        temperature=temperature,
+        pacer=gemini_pacer,
+        max_retries=gemini_max_retries,
+    )
 
 
 def run_benchmark(
@@ -139,20 +92,24 @@ def run_benchmark(
 
         # 1. Zero-drift check on first fixture at temperature=0.0
         target_fixture = fixtures[0]
-        if provider == "ollama":
-            def _drift_fn(prompt: str, temp: float, f=target_fixture) -> tuple[str, int, int]:
-                res = call_ollama_zero_shot(f, model=model_name, temperature=temp, keep_alive=0)
-                return res.raw_output, res.prompt_tokens, res.completion_tokens
-        else:
-            def _drift_fn(prompt: str, temp: float, f=target_fixture) -> tuple[str, int, int]:
-                res = call_gemini_resilient(
-                    f,
-                    model=model_name,
-                    temperature=temp,
-                    pacer=gemini_pacer,
-                    max_retries=gemini_max_retries,
-                )
-                return res.raw_output, res.prompt_tokens, res.completion_tokens
+
+        def _drift_fn(
+            prompt: str,
+            temp: float,
+            prov: str = provider,
+            m_name: str = model_name,
+            f: TradeSnippet = target_fixture,
+        ) -> tuple[str, int, int]:
+            _ = prompt  # Prompt is already encapsulated inside `f`
+            res = _invoke_provider(
+                prov,
+                f,
+                m_name,
+                temp,
+                gemini_pacer=gemini_pacer,
+                gemini_max_retries=gemini_max_retries,
+            )
+            return res.raw_output, res.prompt_tokens, res.completion_tokens
 
         drift = run_zero_drift_check(
             model=f"{provider}:{model_name}",
@@ -166,16 +123,13 @@ def run_benchmark(
         # 2. Temperature sweep across all fixtures
         for temp in temperatures:
             for fixture in fixtures:
-                call_res = (
-                    call_ollama_zero_shot(fixture, model=model_name, temperature=temp, keep_alive=0)
-                    if provider == "ollama"
-                    else call_gemini_resilient(
-                        fixture,
-                        model=model_name,
-                        temperature=temp,
-                        pacer=gemini_pacer,
-                        max_retries=gemini_max_retries,
-                    )
+                call_res = _invoke_provider(
+                    provider,
+                    fixture,
+                    model_name,
+                    temp,
+                    gemini_pacer=gemini_pacer,
+                    gemini_max_retries=gemini_max_retries,
                 )
                 score = score_extraction(fixture, call_res.parsed_json)
                 run_cost = estimate_run_cost_usd(
@@ -225,7 +179,9 @@ def run_benchmark(
         grp["total_latency_ms"] += rec["latency_ms"]
         grp["total_prompt_tokens"] += rec["prompt_tokens"]
         grp["total_completion_tokens"] += rec["completion_tokens"]
-        grp["total_call_cost_usd"] = round(grp["total_call_cost_usd"] + rec["estimated_call_cost_usd"], 8)
+        grp["total_call_cost_usd"] = round(
+            grp["total_call_cost_usd"] + rec["estimated_call_cost_usd"], 8
+        )
 
     for key, grp in summary_by_group.items():
         n = max(1, grp["count"])
@@ -282,6 +238,7 @@ def main() -> None:
     args = parser.parse_args()
 
     os.environ.setdefault("OLLAMA_KEEP_ALIVE", "0")
+    t0 = time.perf_counter()
     report = run_benchmark(
         providers=args.providers,
         ollama_model=args.ollama_model,
@@ -291,15 +248,19 @@ def main() -> None:
         gemini_min_interval_sec=args.gemini_min_interval,
         gemini_max_retries=args.gemini_max_retries,
     )
+    total_elapsed_sec = round(time.perf_counter() - t0, 2)
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     out_path = OUTPUT_DIR / f"benchmark_results_{stamp}.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
-    print(f"Saved Stage 1 benchmark report to: {out_path}")
+    print(f"Saved Stage 1 benchmark report to: {out_path} (total runtime: {total_elapsed_sec}s)")
     for d in report["zero_drift_checks"]:
-        print(f"Zero-Drift [{d['model']}] fixture={d['fixture_id']} runs={d['runs']} -> {d['is_zero_drift']}")
+        print(
+            f"Zero-Drift [{d['model']}] fixture={d['fixture_id']} "
+            f"runs={d['runs']} -> {d['is_zero_drift']}"
+        )
     for k, s in report["summary"].items():
         print(
             f"{k}: acc={s['accuracy_pct']}% ({s['exact_matches']}/{s['count']}) "

@@ -279,87 +279,52 @@ def call_ollama_zero_shot(
     )
 
 
+from shared.gemini_client import (
+    DEFAULT_GEMINI_MODEL,
+    RatePacer,
+    call_gemini_resilient,
+)
+
+
 def call_gemini_zero_shot(
     snippet: TradeSnippet,
     model: str | None = None,
     temperature: float = 0.0,
+    pacer: RatePacer | None = None,
+    max_retries: int = 3,
 ) -> ModelCallResult:
-    """Call Gemini via google-genai SDK and return latency, tokens, and parsed JSON."""
-    chosen_model = model or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    if not api_key:
-        return ModelCallResult(
-            provider="gemini",
-            model=chosen_model,
-            temperature=temperature,
-            latency_ms=0.0,
-            prompt_tokens=0,
-            completion_tokens=0,
-            raw_output="",
-            parsed_json=None,
-            parse_error="Missing GEMINI_API_KEY or GOOGLE_API_KEY environment variable",
-        )
-
-    try:
-        from google import genai  # type: ignore[import-not-found]
-        from google.genai import types  # type: ignore[import-not-found]
-    except ImportError as exc:
-        return ModelCallResult(
-            provider="gemini",
-            model=chosen_model,
-            temperature=temperature,
-            latency_ms=0.0,
-            prompt_tokens=0,
-            completion_tokens=0,
-            raw_output="",
-            parsed_json=None,
-            parse_error=f"google-genai package not installed: {exc}",
-        )
-
-    client = genai.Client(api_key=api_key)
-    config = types.GenerateContentConfig(
+    """Call Gemini via shared resilient transport and parse Stage 1 JSON output."""
+    res = call_gemini_resilient(
+        prompt=build_zero_shot_prompt(snippet),
         system_instruction=SYSTEM_INSTRUCTION,
+        model=model,
         temperature=temperature,
         response_mime_type="application/json",
+        pacer=pacer,
+        max_retries=max_retries,
     )
-
-    start = time.perf_counter()
-    try:
-        response = client.models.generate_content(
-            model=chosen_model,
-            contents=build_zero_shot_prompt(snippet),
-            config=config,
-        )
-    except Exception as exc:
-        elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
+    if res.error:
         return ModelCallResult(
             provider="gemini",
-            model=chosen_model,
-            temperature=temperature,
-            latency_ms=elapsed_ms,
+            model=res.model,
+            temperature=res.temperature,
+            latency_ms=res.latency_ms,
             prompt_tokens=0,
             completion_tokens=0,
             raw_output="",
             parsed_json=None,
-            parse_error=f"Gemini API error: {exc}",
+            parse_error=res.error,
         )
 
-    elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
-    raw_text = response.text or ""
-    parsed, parse_err = _extract_json_object(raw_text)
-
-    usage = getattr(response, "usage_metadata", None)
-    prompt_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
-    completion_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
-
+    parsed, parse_err = _extract_json_object(res.text)
     return ModelCallResult(
         provider="gemini",
-        model=chosen_model,
-        temperature=temperature,
-        latency_ms=elapsed_ms,
-        prompt_tokens=prompt_tokens,
-        completion_tokens=completion_tokens,
-        raw_output=raw_text,
+        model=res.model,
+        temperature=res.temperature,
+        latency_ms=res.latency_ms,
+        prompt_tokens=res.prompt_tokens,
+        completion_tokens=res.completion_tokens,
+        raw_output=res.text,
         parsed_json=parsed,
         parse_error=parse_err,
     )

@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import pytest
 
 from data.synthetic_trades import get_fixtures
+from shared.gemini_client import RatePacer
 from stage_01_llms_and_tokens.benchmark_models import (
     CostRate,
-    RatePacer,
     estimate_run_cost_usd,
     run_benchmark,
 )
@@ -151,8 +151,8 @@ class TestDriftAndBenchmarkHelpers:
             slept.append(seconds)
             now += seconds
 
-        monkeypatch.setattr("stage_01_llms_and_tokens.benchmark_models.time.monotonic", fake_monotonic)
-        monkeypatch.setattr("stage_01_llms_and_tokens.benchmark_models.time.sleep", fake_sleep)
+        monkeypatch.setattr("shared.gemini_client.time.monotonic", fake_monotonic)
+        monkeypatch.setattr("shared.gemini_client.time.sleep", fake_sleep)
 
         pacer = RatePacer(min_interval_sec=4.5)
         pacer.wait()
