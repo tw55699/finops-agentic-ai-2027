@@ -74,12 +74,9 @@ The codebase is organized as a modular, single-repository system (`finops-agenti
 
 ```
 finops-agentic-ai-2027/
-├── .env                                 # Local environment variables (gitignored)
 ├── .gitignore
 ├── README.md
 ├── requirements.txt
-├── .vscode/                             # Local editor settings (gitignored)
-│   └── settings.json
 ├── config/
 │   └── model_routing.yaml
 ├── data/                                # [Implemented / Expanding] Fixtures, mandates & local ledger

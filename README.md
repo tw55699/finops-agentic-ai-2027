@@ -38,12 +38,9 @@ Current shared utilities, Stage 1 modules, fixtures, and documentation are in pl
 
 ```
 finops-agentic-ai-2027/
-├── .env                                 # Local environment variables (gitignored)
 ├── .gitignore
 ├── README.md
 ├── requirements.txt
-├── .vscode/
-│   └── settings.json
 ├── config/
 │   └── model_routing.yaml
 ├── data/                                # [Implemented] Fixtures, mandates, seeding script & local ledger

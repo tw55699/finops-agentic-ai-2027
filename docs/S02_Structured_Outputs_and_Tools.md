@@ -1,92 +1,138 @@
-# **Stage 2: Structured Outputs, Deterministic Tools & Immutable Audit Ledger**
+# Stage 2: Structured Outputs, Deterministic Tools & Immutable Audit Ledger
 
-S02\_Structured\_Outputs\_and\_Tools.md • Technical Specification & Implementation Guide
+**Repository:** `finops-agentic-ai-2027` **Modules:** `data/init_ledger.py` & `stage_02_structured_outputs_tools/` **Status:** Completed, Verified & Committed (`SqliteLedger` defaults to `:memory:` for tests; `data/finops_ledger.db` initialized via `data/init_ledger.py` for persistent disk runs)
 
-# **1\. Overview & Objective**
+---
 
-Stage 2 establishes the deterministic core of the financial operations pipeline. It bridges the transition from raw, probabilistic LLM text parsing (Stage 1\) to bounded, autonomous multi-step investigations (Stage 3).
+## 1\. Objective & Operational Context
 
-* **Core Problem Solved:** Eliminates IEEE 754 floating-point drift, unvalidated LLM JSON outputs, and mutable database records during trade lifecycle reconciliation.  
-* **Architecture Strategy:** Guarantees absolute type correctness and mathematical precision while maintaining a mathematically provable, cryptographic chain of custody for all system decisions and rejections.  
-* **Lifecycle Status:** Completed, Verified, and Committed.
+At 05:30 AM in the institutional trading lifecycle, raw clearing reports, custodian fee feeds (`FEE_FEED`), and SWIFT settlement instructions (`MT541`) must be validated, normalized, and computed with exact numerical precision before an operations desk can reconcile a **\$4,200,000** cash deficit or a **15,000-share** equity position break.
 
-# **2\. Implemented Architecture (`stage_02_structured_outputs_tools/`)**
+Stage 2 establishes the deterministic reconciliation and audit core for `finops-agentic-ai-2027` by solving four concrete problems:
 
-The directory structure separates validation schemas, arithmetic operations, database storage engine, and high-level audit services.
+1. **Strict Schema Enforcement:** How do we validate structured trade and LLM telemetry payloads via Pydantic v2 while rejecting binary floating-point inputs (`float`), forbidding unexpected fields, and normalizing currency codes?  
+2. **Exact Financial Arithmetic:** How do we eliminate IEEE 754 floating-point drift across gross settlement totals, foreign-exchange conversions, and basis-point deltas using `decimal.Decimal` and `ROUND_HALF_UP` quantization?  
+3. **Immutable Append-Only Ledger:** How do we persist audit events in SQLite with cryptographic SHA-256 hash-chaining (`previous_hash` \-\> `entry_hash`) and database-level `BEFORE UPDATE` / `BEFORE DELETE` triggers that block tampering?  
+4. **Test Isolation vs. Persistent Disk Ledger:** How do we keep `SqliteLedger` defaulting to `:memory:` for fast, isolated unit tests while initializing and querying `data/finops_ledger.db` via `data/init_ledger.py` for disk-backed truth-layer runs?
+
+---
+
+## 2\. Stage 2 Architecture & Code Components
 
 ```
-stage_02_structured_outputs_tools/
-├── __init__.py
-├── schemas.py
-├── decimal_calculator.py
-├── sqlite_ledger.py
-├── audit_logger.py
-└── tests/
-    └── test_stage_02.py
+finops-agentic-ai-2027/
+├── .gitignore
+├── README.md
+├── requirements.txt
+├── config/
+│   └── model_routing.yaml
+├── data/
+│   ├── finops_ledger.db                 # Persistent SQLite ledger (gitignored)
+│   ├── init_ledger.py                   # Initializes schema, triggers & seeded $4.2M break data
+│   ├── synthetic_trades.py
+│   ├── sample_mandates/
+│   │   ├── institutional_growth_mandate.md
+│   │   └── global_macro_liquidity_mandate.md
+│   └── raw_custodian_feeds/
+│       ├── swift_mt940_sample.txt
+│       └── broker_statement_corrupt.csv
+├── docs/
+│   ├── S00_6_Stage_Master_Plan.md
+│   ├── S00_Setup_and_Configuration_Guide.md
+│   ├── S01_LLMs_and_Tokens.md
+│   └── S02_Structured_Outputs_and_Tools.md
+├── shared/
+│   ├── __init__.py
+│   ├── gemini_client.py
+│   ├── llm_client.py
+│   ├── routing.py
+│   └── tests/
+│       ├── test_gemini_client.py
+│       ├── test_llm_client.py
+│       └── test_routing.py
+├── stage_01_llms_and_tokens/
+│   ├── __init__.py
+│   ├── benchmark_models.py
+│   ├── fee_parser_zero_shot.py
+│   ├── temperature_benchmarks.py
+│   ├── token_counter.py
+│   ├── results/                         # Benchmark JSON runs (gitignored)
+│   └── tests/
+│       └── test_stage_01.py
+├── stage_02_structured_outputs_tools/
+│   ├── __init__.py
+│   ├── schemas.py                       # Strict Pydantic v2 schemas (TradeRecord, LlmTelemetry)
+│   ├── decimal_calculator.py            # Exact Decimal arithmetic & ROUND_HALF_UP helpers
+│   ├── sqlite_ledger.py                 # Append-only SQLite store, SHA-256 chain & immutability triggers
+│   ├── audit_logger.py                  # AuditLogger service & hash-chain verification
+│   └── tests/
+│       └── test_stage_02.py             # Consolidated Stage 2 unit & integration suite
+├── stage_03_investigating_breaks_mcp/   # Next active stage
+├── stage_04_agentic_rag_compliance/
+├── stage_05_multi_agent_desk_a2a/
+└── stage_06_evals_guardrails_api/
 ```
 
-## **Module Breakdown**
+### Key Engineering Decisions
 
-* `schemas.py`: Implements strict Pydantic v2 schemas (`TradeRecord`, `LlmTelemetry`).  
-  * Enforces exact types across all fields and explicitly rejects binary floating-point numbers (`float`) to avoid precision losses.  
-  * Forbids extraneous fields (`extra = "forbid"`).  
-  * Automatically normalizes ISO currency identifiers and strings.  
-  * Provides derived properties for exact settlement amounts and total LLM token/cost allocations.  
-* `decimal_calculator.py`: Implements deterministic `decimal.Decimal` computation helpers.  
-  * Functions: `parse_exact_decimal`, `quantize_money` (`ROUND_HALF_UP`), `compute_gross_settlement`, `convert_fx_exact`, and `compute_bps_delta`.  
-  * Defensively guards against float inputs, booleans, division by zero, non-positive FX rates, and zero-baseline operations.  
-* `sqlite_ledger.py`: Implements `SqliteLedger`, an append-only persistence layer.  
-  * Links consecutive rows via cryptographic SHA-256 hash-chaining (`previous_hash` pointing to predecessor row).  
-  * Enforces database-level immutability using SQLite triggers (`BEFORE UPDATE` and `BEFORE DELETE`, including `prevent_audit_update` and `prevent_audit_delete`) to prevent modification or pruning of records.  
-* `audit_logger.py`: High-level operations manager (`AuditLogger`) wrapping `SqliteLedger`.  
-  * Handles structured logging for validated trade ingestions, malformed schema rejection events, and model telemetry spans.  
-  * Exposes `verify_integrity()` to recompute and validate the cryptographic hash chain sequentially across the ledger.  
-* `tests/test_stage_02.py`: Consolidated test suite.  
-  * Executes exhaustive unit and integration tests across calculator functions, strict schema constraints, trigger protections, and ledger validation routines.  
-  * Runs isolated instances against `:memory:` and temporary directory database paths.
+* **What to Do First (`data/init_ledger.py`):** Before running disk-backed verification scripts or `sqlite3` CLI queries against `data/finops_ledger.db`, run `python -m data.init_ledger` from the repository root to initialize the database schema, append-only triggers, and seeded `$4.2M` liquidity break records.  
+* **Persistence Strategy (`:memory:` vs. `data/finops_ledger.db`):** `SqliteLedger` defaults to `:memory:` for fast, isolated unit tests without file lock contention, while `data/finops_ledger.db` (gitignored via `*.db` rules) is explicitly passed for persistent on-disk truth-layer runs and Stage 3 MCP queries.  
+* **Strict Pydantic v2 Validation (`schemas.py`):** `TradeRecord` and `LlmTelemetry` forbid extra fields (`extra = "forbid"`), reject raw `float` inputs, normalize ISO currency codes, and compute exact derived settlement and token/cost totals.  
+* **Deterministic `Decimal` Arithmetic (`decimal_calculator.py`):** Centralizes `parse_exact_decimal`, `quantize_money` (`ROUND_HALF_UP`), `compute_gross_settlement`, `convert_fx_exact`, and `compute_bps_delta`, guarding against floats, booleans, division by zero, invalid FX rates, and zero baselines.  
+* **Append-Only Ledger & SHA-256 Chain (`sqlite_ledger.py` & `audit_logger.py`):** Links every audit entry via SHA-256 hashes, enforces database-level immutability with `BEFORE UPDATE` and `BEFORE DELETE` triggers (`prevent_audit_update`, `prevent_audit_delete`), and exposes `verify_integrity()` on `AuditLogger`.
 
-# **3\. Persistence Strategy: `:memory:` vs. `data/finops_ledger.db`**
+---
 
-The architecture enforces a strict boundary between automated test execution and persistent state storage:
+## 3\. Seeded Scenario & Verification Protocol
 
-* **In-Memory Ledger (`:memory:`):** Configured as the default parameter across constructor definitions (`SqliteLedger(db_path=":memory:")`). Guarantees sub-second unit test execution, complete test isolation, and avoids file lock contention in concurrent test runners.  
-* **Disk Ledger (`data/finops_ledger.db`):** Explicitly specified for persistent truth-layer environments, manual SQLite CLI audits, and Stage 3 Model Context Protocol (MCP) tool execution.  
-* **Repository Hygiene:** All local operational database artifacts (`*.db`, `*.db-journal`, `*.db-wal`) and runtime benchmark traces are strictly ignored via root `.gitignore` rules to keep the source tree pristine.
+Stage 2 is verified across two complementary modes:
 
-# **4\. Verification Results & Seeded Scenario**
+1. **Isolated Automated Tests (`:memory:` and `tmp_path`):** `stage_02_structured_outputs_tools/tests/test_stage_02.py` consolidates calculator, schema, trigger, and integrity checks into a self-contained pytest suite without mutating `data/finops_ledger.db`.  
+2. **Seeded Disk Ledger (`data/finops_ledger.db` via `data/init_ledger.py`):** Initializes the persistent ledger with the canonical `$4.2M` liquidity break scenario, covering both valid trade logging and malformed payload rejection:  
+   * **`CHK-0530-01` (Valid Trade):** Quantized settlement ingested and appended to `audit_ledger` with SHA-256 hash `c3650f786742ba6c49445f2730500077afa9ff552c4450369cab3e0505a42733`.  
+   * **`CHK-BAD-01` (Rejected Trade):** Malformed payload with an IEEE `float` quantity intercepted by schema validation and logged as a rejection event.
 
-The persistent ledger (`data/finops_ledger.db`) was initialized with the canonical \$4.2M liquidity break dataset, establishing the audit baseline for downstream reconciliation.
+---
 
-## **Seeded Transaction Log**
+## 4\. Verification Summary
 
-* **Valid Trade Execution (`CHK-0530-01`):** Quantized settlement ingested and recorded. Generated SHA-256 entry hash:  
-  `c3650f786742ba6c49445f2730500077afa9ff552c4450369cab3e0505a42733`  
-* **Schema Validation Failure (`CHK-BAD-01`):** Malformed payload containing raw IEEE float quantity intercepted and rejected before execution. Rejection logged with full event payload.
+| Verification Assertion | Expected Outcome | Verified Status | Notes / Details |
+| :---- | :---- | :---- | :---- |
+| `valid_trade_logged` | `True` | **Passed** | `CHK-0530-01` recorded in `audit_ledger` |
+| `invalid_trade_rejected` | `True` | **Passed** | `CHK-BAD-01` float quantity rejected by schema |
+| `hash_chain_valid` | `True` | **Passed** | `hash_chain_reason: None` across chained rows |
+| `append_only_enforced` | `True` | **Passed** | `BEFORE UPDATE` / `BEFORE DELETE` triggers active |
 
-## **Audit Integrity Summary**
+---
 
-| Verification Assertion | Status | Detail / Output |
-| :---- | :---- | :---- |
-| `valid_trade_logged` | **True** | Valid trade successfully stored and indexed |
-| `invalid_trade_rejected` | **True** | Schema correctly intercepted float quantity |
-| `hash_chain_valid` | **True** | `hash_chain_reason: None` (Cryptographically intact) |
-| `append_only_enforced` | **True** | SQLite `ABORT` triggers active on `UPDATE`/`DELETE` |
+## 5\. Quick Commands (PowerShell)
 
-# **5\. Quick Commands (PowerShell)**
-
-## **Execute Test Suite**
+1. **Run Stage 2 unit & integration tests (isolated `:memory:` / `tmp_path`):**
 
 ```
 python -m pytest stage_02_structured_outputs_tools/tests/test_stage_02.py -v
 ```
 
-## **Validate Disk Ledger Hash Chain**
+2. **Initialize the disk ledger first (`data/finops_ledger.db`):**
+
+```
+python -m data.init_ledger
+```
+
+3. **Verify disk ledger SHA-256 hash-chain integrity:**
 
 ```
 python -c "from stage_02_structured_outputs_tools import AuditLogger, SqliteLedger; logger = AuditLogger(SqliteLedger('data/finops_ledger.db')); print(logger.verify_integrity())"
 ```
 
-## **Inspect Audit Trail via SQLite CLI**
+4. **Inspect tables and audit entries via `sqlite3` CLI:**
 
-l  
-sqlite3 data/finop
+```
+sqlite3 data/finops_ledger.db ".tables" ".headers on" ".mode box" "SELECT id, created_at_utc, event_type FROM audit_ledger ORDER BY id;"
+```
+
+---
+
+## 6\. Handoff to Stage 3
+
+Stage 2 guarantees that all structured payloads, monetary calculations, and audit entries in `data/finops_ledger.db` are type-safe, exact in `decimal.Decimal`, and cryptographically chained. In **Stage 3 (`stage_03_investigating_breaks_mcp/`)**, bounded investigation loops and read-only Model Context Protocol (MCP) queries will inspect `data/finops_ledger.db` and custodian fixtures to diagnose operational breaks—such as the **\$4,200,000** cash deficit and **15,000-share** equity position break—within strict step and safety guardrails.
