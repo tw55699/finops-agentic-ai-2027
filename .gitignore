@@ -22,20 +22,32 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.egg-info/
+.eggs/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.coverage
+htmlcov/
 build/
 dist/
 *.log
+*.tmp
+*.bak
 
-# Local model weights & database files
+# Local model weights, vector stores & database files
 *.gguf
 *.bin
 *.safetensors
 *.sqlite
 *.sqlite3
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
+data/*.db
+chroma_db/
+.chroma/
+faiss_index/
 
 # Editor & OS files
 .vscode/
@@ -47,6 +59,8 @@ Thumbs.db
 ehthumbs.db
 Desktop.ini
 .DS_Store
-# Benchmark run outputs
+
+# Benchmark & stage run outputs
 stage_01_llms_and_tokens/results/
 benchmark_results_*.json
+artifacts/
