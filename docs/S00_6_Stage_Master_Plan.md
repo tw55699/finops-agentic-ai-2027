@@ -74,15 +74,17 @@ The codebase is organized as a modular, single-repository system (`finops-agenti
 
 ```
 finops-agentic-ai-2027/
+├── .env                                 # Local environment variables (gitignored)
 ├── .gitignore
 ├── README.md
 ├── requirements.txt
-├── shared/
-│   ├── __init__.py
-│   ├── gemini_client.py
-│   └── tests/
-│       └── test_gemini_client.py
-├── data/
+├── .vscode/                             # Local editor settings (gitignored)
+│   └── settings.json
+├── config/
+│   └── model_routing.yaml
+├── data/                                # [Implemented / Expanding] Fixtures, mandates & local ledger
+│   ├── finops_ledger.db                 # Persistent SQLite ledger (gitignored)
+│   ├── init_ledger.py
 │   ├── synthetic_trades.py
 │   ├── sample_mandates/
 │   │   ├── institutional_growth_mandate.md
@@ -94,43 +96,48 @@ finops-agentic-ai-2027/
 │   ├── S00_6_Stage_Master_Plan.md
 │   ├── S00_Setup_and_Configuration_Guide.md
 │   ├── S01_LLMs_and_Tokens.md
-│   ├── S02_Structured_Outputs_Tools.md
-│   ├── S03_Investigating_Breaks_MCP.md
-│   ├── S04_Agentic_RAG_Compliance.md
-│   ├── S05_Multi_Agent_Desk_A2A.md
-│   └── S06_Evals_Guardrails_Audit.md
-├── stage_01_llms_and_tokens/
+│   └── S02_Structured_Outputs_and_Tools.md
+├── shared/                              # [Implemented] Shared LLM client, routing & resilience utilities
 │   ├── __init__.py
-│   ├── token_counter.py
-│   ├── temperature_benchmarks.py
-│   ├── fee_parser_zero_shot.py
+│   ├── gemini_client.py
+│   ├── llm_client.py
+│   ├── routing.py
+│   └── tests/
+│       ├── test_gemini_client.py
+│       ├── test_llm_client.py
+│       └── test_routing.py
+├── stage_01_llms_and_tokens/            # [Implemented] Stage 1 baseline
+│   ├── __init__.py
 │   ├── benchmark_models.py
-│   ├── results/
+│   ├── fee_parser_zero_shot.py
+│   ├── temperature_benchmarks.py
+│   ├── token_counter.py
+│   ├── results/                         # benchmark JSON runs (gitignored)
 │   └── tests/
 │       └── test_stage_01.py
-├── stage_02_structured_outputs_tools/
+├── stage_02_structured_outputs_tools/   # [Implemented] Stage 2 deterministic tools & audit ledger
 │   ├── __init__.py
-│   ├── schemas.py
-│   ├── decimal_calculator.py
-│   ├── sqlite_ledger.py
 │   ├── audit_logger.py
+│   ├── decimal_calculator.py
+│   ├── schemas.py
+│   ├── sqlite_ledger.py
 │   └── tests/
 │       └── test_stage_02.py
-├── stage_03_investigating_breaks_mcp/
+├── stage_03_investigating_breaks_mcp/   # [Planned - Next]
 │   ├── __init__.py
 │   ├── mcp_server.py
 │   ├── bounded_loop_agent.py
 │   ├── tool_registry.py
 │   └── tests/
 │       └── test_stage_03.py
-├── stage_04_agentic_rag_compliance/
+├── stage_04_agentic_rag_compliance/     # [Planned]
 │   ├── __init__.py
 │   ├── hybrid_retriever.py
 │   ├── mandate_chunker.py
 │   ├── rule_evaluator.py
 │   └── tests/
 │       └── test_stage_04.py
-├── stage_05_multi_agent_desk_a2a/
+├── stage_05_multi_agent_desk_a2a/       # [Planned]
 │   ├── __init__.py
 │   ├── investigator_agent.py
 │   ├── approver_agent.py
@@ -138,7 +145,7 @@ finops-agentic-ai-2027/
 │   ├── human_review_queue.py
 │   └── tests/
 │       └── test_stage_05.py
-└── stage_06_evals_guardrails_api/
+└── stage_06_evals_guardrails_api/       # [Planned]
     ├── __init__.py
     ├── eval_harness.py
     ├── injection_guardrails.py
@@ -165,6 +172,7 @@ finops-agentic-ai-2027/
 ## 4.2 Stage 2: Connecting to Truth — Structured Outputs, Deterministic Tools & Audit Logs
 
 * Estimated Effort: 4–5 Days (32–40 Engineering Hours)  
+* Status: **Completed & Verified** — Implemented Pydantic v2 `TradeRecord` and `LlmTelemetry` schemas, exact `Decimal` arithmetic (`decimal_calculator.py`), append-only `SqliteLedger` protected by `BEFORE UPDATE`/`DELETE` triggers, SHA-256 cryptographic hash-chaining via `AuditLogger`, consolidated `stage_02_structured_outputs_tools/tests/test_stage_02.py` test suite, synchronized `.gitignore` rules for `*.db`, and a seeded \$4,200,000 liquidity break scenario in `data/finops_ledger.db`. Persistence architecture: `SqliteLedger` defaults to `:memory:` for fast, isolated unit tests, while `data/finops_ledger.db` is explicitly passed for persistent on-disk truth-layer runs and downstream investigations.  
 * Core Financial Problem: LLMs cannot perform reliable arithmetic calculations natively. In financial systems, a single floating-point inaccuracy can produce reconciliation breaks that violate statutory capital rules. Unstructured text responses cannot be safely piped into core ledgers.  
 * Architectural Solution: Implementation of strict schema validation using Pydantic, JSON Schema constraints, and function calling. Complete elimination of LLM-native arithmetic: all calculations are routed via deterministic Python tools utilizing `decimal.Decimal` to avoid floating-point drift. All ledger updates are recorded to an append-only SQLite transactional database, linked by an SHA-256 cryptographic audit trail.  
 * Operational Narrative Link: The unparsed data is transformed into validated database rows. The system exposes the \$4,200,000 cash deficit, discovering that the break originates from an unrecorded settlement payout combined with anomalous prime broker borrowing fees.  
@@ -176,6 +184,7 @@ finops-agentic-ai-2027/
 ## 4.3 Stage 3: Investigating Breaks — Bounded Agent Loop & MCP Server
 
 * Estimated Effort: 4.5–5.5 Days (36–44 Engineering Hours)  
+* Status: **Next Active Stage** (Bounded Investigations & Read-Only MCP Server)  
 * Core Financial Problem: Unconstrained autonomous agents can fall into infinite loops, execute destructive modifications on core banking databases, or trigger excessive API consumption costs when encountering ambiguous data.  
 * Architectural Solution: Construction of a bounded ReAct execution loop with hard operational guardrails: absolute step caps (maximum 6 iterations), strict execution timeouts, and an enforced Model Context Protocol (MCP) server interface. The MCP server isolates the LLM, granting access exclusively to explicit, read-only analytical queries against internal trade and position books.  
 * Operational Narrative Link: The agent is tasked with diagnosing the unaccounted 15,000-share position break in the semiconductor equity. The agent queries internal settlement databases, analyzes raw trade execution timestamps, checks pending clearing allocations, and identifies a failed settlement with a prime broker counterparty.  
