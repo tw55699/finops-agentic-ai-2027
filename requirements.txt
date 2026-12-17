@@ -1,17 +1,18 @@
-# Core LLM & API Clients (Stages 1-6)
+# Core LLM SDK, HTTP, Environment & Config Routing (Stages 1–7)
 google-genai>=1.0.0
 httpx>=0.27.0
 python-dotenv>=1.0.1
+PyYAML>=6.0.4
 
 # Deterministic Schemas & Validation (Stage 2+)
 pydantic>=2.9.0
 
-# MCP Tooling & Compliance RAG / Reranking (Stages 3-4)
+# MCP Tooling & Compliance RAG / Reranking (Stages 3–4)
 mcp>=1.0.0
 rank-bm25>=0.2.2
 
 # Operational Dashboard UI (Stage 6)
 streamlit>=1.39.0
 
-# Testing & Quality Assurance (Stages 1-6)
+# Testing & Quality Assurance (Stages 1–7)
 pytest>=8.3.0

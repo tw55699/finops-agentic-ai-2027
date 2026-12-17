@@ -1,0 +1,84 @@
+version: 1
+updated_at: "2026-12-17"
+project: finops-agentic-ai-2027
+
+# Global guardrails for local 8 GB RAM execution & free-tier quota protection
+guardrails:
+  default_timeout_seconds: 30.0
+  max_retries_per_model: 2
+  retry_backoff_seconds: 1.5
+  # Keep per-call spend tight; escalate only when explicitly permitted by role
+  max_estimated_cost_per_call_usd: 0.05
+  # Free-tier pacing guardrails (0 means no artificial spacing beyond call latency)
+  min_call_spacing_seconds:
+    gemini-3.5-flash-lite: 4.2        # ~14.3 RPM (stays safely under 15 RPM free-tier cap)
+    gemini-3.1-flash-lite-preview: 4.2
+    gemini-4-hydrogen: 12.5           # ~4.8 RPM (stays safely under 5 RPM free-tier cap)
+    gemini-decision-2: 0.35           # High RPM quota (200 RPM free tier)
+    gemini-embedding-2-preview: 0.65  # ~92 RPM (stays safely under 100 RPM free-tier cap)
+
+# Per-1M-token pricing (USD) used for SQLite telemetry & Stage 7 AI FinOps cost tracking
+pricing_usd_per_1m_tokens:
+  gemini-3.5-flash-lite:
+    input: 0.30
+    output: 2.50
+  gemini-3.1-flash-lite-preview:
+    input: 0.30
+    output: 2.50
+  gemini-4-hydrogen:
+    input: 1.50
+    output: 7.50
+  gemini-decision-2:
+    input: 0.10
+    output: 0.00
+  gemini-embedding-2-preview:
+    input: 0.20
+    output: 0.00
+  ollama:llama3.2:1b:
+    input: 0.00
+    output: 0.00
+
+# Capability roles called by pipeline code instead of hard-coded model IDs
+roles:
+  # Fast, high-accuracy structured JSON & field extraction (Stages 1, 2, 6)
+  fast_extract:
+    provider: gemini
+    primary_model: gemini-3.5-flash-lite
+    fallbacks:
+      - gemini-3.1-flash-lite-preview
+    temperature: 0.0
+    max_output_tokens: 1024
+    response_mime_type: application/json
+
+  # Low-latency binary / routing / triage gates (Stage 3, 5, 7)
+  triage_gate:
+    provider: gemini
+    primary_model: gemini-decision-2
+    fallbacks:
+      - gemini-3.5-flash-lite
+    temperature: 0.0
+    max_output_tokens: 64
+
+  # Mandate & compliance retrieval embeddings (Stage 4 RAG)
+  rag_embed:
+    provider: gemini
+    primary_model: gemini-embedding-2-preview
+    fallbacks:
+      - gemini-embedding-001
+
+  # Complex multi-step exception analysis & governance checks (Stages 3 & 5 escalation)
+  deep_reason:
+    provider: gemini
+    primary_model: gemini-4-hydrogen
+    fallbacks:
+      - gemini-3.5-flash-lite
+    temperature: 0.0
+    max_output_tokens: 2048
+
+  # Zero-cost local development / offline smoke checks on 8 GB RAM
+  local_dev:
+    provider: ollama
+    primary_model: llama3.2:1b
+    fallbacks: []
+    temperature: 0.0
+    max_output_tokens: 512
