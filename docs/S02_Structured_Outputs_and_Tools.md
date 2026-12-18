@@ -85,26 +85,30 @@ finops-agentic-ai-2027/
 
 ---
 
-## 3\. Seeded Scenario & Verification Protocol
+## 3\. Persistent Disk Ledger & Verification Protocol
 
-Stage 2 is verified across two complementary modes:
-
-1. **Isolated Automated Tests (`:memory:` and `tmp_path`):** `stage_02_structured_outputs_tools/tests/test_stage_02.py` consolidates calculator, schema, trigger, integrity, and routed Gemini telemetry logging checks (including primary-to-fallback model execution) into a self-contained pytest suite without mutating `data/finops_ledger.db`.  
-2. **Seeded Disk Ledger (`data/finops_ledger.db` via `data/init_ledger.py`):** Initializes the persistent ledger with the canonical `$4.2M` liquidity break scenario, covering both valid trade logging and malformed payload rejection:  
-   * **`CHK-0530-01` (Valid Trade):** Quantized settlement ingested and appended to `audit_ledger` with SHA-256 hash `c3650f786742ba6c49445f2730500077afa9ff552c4450369cab3e0505a42733`.  
-   * **`CHK-BAD-01` (Rejected Trade):** Malformed payload with an IEEE `float` quantity intercepted by schema validation and logged as a rejection event.
+1. **Isolated Automated Tests (`:memory:` / `tmp_path`):** `stage_02_structured_outputs_tools/tests/test_stage_02.py` exercises `CHK-0530-01` (valid trade), `CHK-BAD-01` (float rejection), append-only triggers, tampering detection, and `AuditLogger.call_gemini_and_log` (primary \+ fallback telemetry) without mutating `data/finops_ledger.db`.  
+2. **Persistent Disk Ledger (`data/finops_ledger.db`):** Contains two tables (`audit_ledger`, `positions_and_cash`) and 5 chained rows verified with `(True, None)`:  
+   * `id=1` (`2026-12-17T05:30:00+00:00`) — `MORNING_INGEST_STARTED` (`prev_12`: `000000000000`, `hash_12`: `0cdfd65efee0`)  
+   * `id=2` (`2026-12-17T05:30:05+00:00`) — `UNRECORDED_SETTLEMENT_PAYOUT` (`prev_12`: `0cdfd65efee0`, `hash_12`: `b227a3edee7f`)  
+   * `id=3` (`2026-12-17T05:30:10+00:00`) — `ANOMALOUS_BORROW_FEE_DETECTED` (`prev_12`: `b227a3edee7f`, `hash_12`: `57002b593194`, legacy seed baseline telemetry: `gemini` / `gemini-2.5-flash`, `502` tokens, `0.000353` USD, `role_requested`: null/empty)  
+   * `id=4` (`2026-12-17T17:51:49.320960+00:00`) — `STAGE2_CHECK_TRADE` (`prev_12`: `57002b593194`, `hash_12`: `c3650f786742`, corresponds to the `CHK-0530-01` check run)  
+   * `id=5` (`2026-12-17T17:51:49.328078+00:00`) — `SCHEMA_VALIDATION_FAILED` (`prev_12`: `c3650f786742`, `hash_12`: `64564fbbf694`, corresponds to the `CHK-BAD-01` rejection check run)  
+3. **Stage 3 Handoff Contract:** Read-only MCP tools query `positions_and_cash` and `audit_ledger` from `data/finops_ledger.db`, while new Stage 3 investigation calls write through `AuditLogger.call_gemini_and_log` so subsequent LLM telemetry includes `role_requested` on the same hash chain.
 
 ---
 
 ## 4\. Verification Summary
 
 | Verification Assertion | Expected Outcome | Verified Status | Notes / Details |
-| :---- | :---- | :---- | :---- |
-| `valid_trade_logged` | `True` | **Passed** | `CHK-0530-01` recorded in `audit_ledger` |
-| `invalid_trade_rejected` | `True` | **Passed** | `CHK-BAD-01` float quantity rejected by schema |
-| `hash_chain_valid` | `True` | **Passed** | `hash_chain_reason: None` across chained rows |
-| `append_only_enforced` | `True` | **Passed** | `BEFORE UPDATE` / `BEFORE DELETE` triggers active |
-| `gemini_telemetry_logged` | `True` | **Passed** | `call_gemini_and_log` logs primary & fallback calls with intact hash chain |
+| :--- | :--- | :--- | :--- |
+| `disk_tables_present` | `audit_ledger`, `positions_and_cash` | **Passed** | Confirmed via `sqlite3 .tables` |
+| `stage2_check_trade_logged` | `True` | **Passed** | `id=4` (`STAGE2_CHECK_TRADE`, `hash_12`: `c3650f786742`) |
+| `schema_validation_failed_logged` | `True` | **Passed** | `id=5` (`SCHEMA_VALIDATION_FAILED`, `hash_12`: `64564fbbf694`) |
+| `hash_chain_valid` | `True` | **Passed** | `verify_integrity()` returned `(True, None)` across 5 rows |
+| `append_only_enforced` | `True` | **Passed** | `prevent_audit_update` & `prevent_audit_delete` active |
+| `gemini_telemetry_logged` | `True` | **Passed** | `id=3` on disk (`gemini-2.5-flash`, 502 tok); `call_gemini_and_log` verified in tests |
+| `schema_validation_500_trades` | `0` validation errors across 500 synthetic trades | **Passed** | Verified via `TestBulkSyntheticTrades::test_500_synthetic_trades_validate_and_chain` (`CHK-0530-01` & `CHK-BAD-01` also covered) |
 
 ---
 
@@ -112,25 +116,25 @@ Stage 2 is verified across two complementary modes:
 
 1. **Run Stage 2 unit & integration tests (isolated `:memory:` / `tmp_path`):**
 
-```
+```sh
 python -m pytest stage_02_structured_outputs_tools/tests/test_stage_02.py -v
 ```
 
 2. **Initialize the disk ledger first (`data/finops_ledger.db`):**
 
-```
+```sh
 python -m data.init_ledger
 ```
 
 3. **Verify disk ledger SHA-256 hash-chain integrity:**
 
-```
+```sh
 python -c "from stage_02_structured_outputs_tools import AuditLogger, SqliteLedger; logger = AuditLogger(SqliteLedger('data/finops_ledger.db')); print(logger.verify_integrity())"
 ```
 
 4. **Inspect tables and audit entries via `sqlite3` CLI:**
 
-```
+```sh
 sqlite3 data/finops_ledger.db ".tables" ".headers on" ".mode box" "SELECT id, created_at_utc, event_type FROM audit_ledger ORDER BY id;"
 ```
 

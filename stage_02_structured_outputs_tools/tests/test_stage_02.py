@@ -436,3 +436,38 @@ roles:
         chain_ok, reason = logger.verify_integrity()
         assert chain_ok is True
         assert reason is None
+
+
+class TestBulkSyntheticTrades:
+    def test_500_synthetic_trades_validate_and_chain(self) -> None:
+        ledger = SqliteLedger(":memory:")
+        logger = AuditLogger(ledger)
+
+        message_types = ("MT541", "MT543", "FEE_FEED")
+        currencies = ("USD", "GBP", "EUR", "JPY")
+        isins = ("US0378331005", "GB00BH4HKS39", "NL0000235190", None)
+
+        for i in range(1, 501):
+            msg_type = message_types[i % len(message_types)]
+            quantity = str(100 + (i * 7) % 5000)
+            unit_price = f"{10 + (i * 13) % 450}.{(i * 37) % 100:02d}"
+            fee_amount = "0.00" if msg_type != "FEE_FEED" else f"{(i % 25) + 1}.50"
+
+            trade = TradeRecord(
+                trade_id=f"SYN-{i:04d}",
+                message_type=msg_type,
+                currency=currencies[i % len(currencies)],
+                isin=isins[i % len(isins)],
+                quantity=quantity,
+                unit_price=unit_price,
+                fee_amount=fee_amount,
+            )
+            logger.log_event(
+                "SYNTHETIC_TRADE_CHECK",
+                trade=trade,
+                created_at_utc=f"2026-12-18T00:{i // 60:02d}:{i % 60:02d}+00:00",
+            )
+
+        is_valid, reason = logger.verify_integrity()
+        assert is_valid is True
+        assert reason is None
