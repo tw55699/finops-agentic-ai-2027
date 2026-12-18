@@ -4,9 +4,13 @@ from decimal import Decimal
 import json
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
 from pydantic import ValidationError
 import pytest
 
+from shared import llm_client
 from stage_02_structured_outputs_tools import (
     AuditLogger,
     LlmTelemetry,
@@ -333,3 +337,102 @@ class TestLedgerChecks:
         assert summary["hash_chain_valid"] is True
         assert summary["hash_chain_reason"] is None
         assert summary["append_only_enforced"] is True
+
+
+class TestGeminiTelemetryLogging:
+    def test_every_call_logs_telemetry_including_fallback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(llm_client, "_LAST_CALL_BY_MODEL", {})
+        monkeypatch.setattr(llm_client.time, "sleep", lambda _: None)
+
+        cfg_file = tmp_path / "model_routing.yaml"
+        cfg_file.write_text(
+            """
+guardrails:
+  max_retries_per_model: 0
+  retry_backoff_seconds: 0.0
+pricing_usd_per_1m_tokens:
+  gemini-3.5-flash-lite:
+    input: 0.30
+    output: 2.50
+  gemini-3.1-flash-lite-preview:
+    input: 0.30
+    output: 2.50
+roles:
+  fast_extract:
+    primary_model: gemini-3.5-flash-lite
+    fallbacks:
+      - gemini-3.1-flash-lite-preview
+""",
+            encoding="utf-8",
+        )
+
+        ledger = SqliteLedger(":memory:")
+        logger = AuditLogger(ledger)
+
+        primary_resp = SimpleNamespace(
+            text="primary-result",
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=1000, candidates_token_count=200
+            ),
+        )
+        fallback_resp = SimpleNamespace(
+            text="fallback-result",
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=500, candidates_token_count=100
+            ),
+        )
+
+        call_num = 0
+
+        def side_effect(model: str, contents: str, config: object):
+            nonlocal call_num
+            call_num += 1
+            if call_num == 2 and model == "gemini-3.5-flash-lite":
+                raise RuntimeError("429 RESOURCE_EXHAUSTED")
+            return fallback_resp if model == "gemini-3.1-flash-lite-preview" else primary_resp
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.side_effect = side_effect
+
+        t1, tel1, h1 = logger.call_gemini_and_log(
+            prompt="Prompt 1",
+            role="fast_extract",
+            config_path=str(cfg_file),
+            client=mock_client,
+            created_at_utc="2026-12-18T00:00:01+00:00",
+        )
+        t2, tel2, h2 = logger.call_gemini_and_log(
+            prompt="Prompt 2",
+            role="fast_extract",
+            config_path=str(cfg_file),
+            client=mock_client,
+            created_at_utc="2026-12-18T00:00:02+00:00",
+        )
+
+        assert t1 == "primary-result"
+        assert tel1.model == "gemini-3.5-flash-lite"
+        assert tel1.total_tokens == 1200
+        assert len(h1) == 64
+
+        assert t2 == "fallback-result"
+        assert tel2.model == "gemini-3.1-flash-lite-preview"
+        assert tel2.total_tokens == 600
+        assert len(h2) == 64
+
+        rows = ledger.conn.execute(
+            "SELECT payload_json FROM audit_ledger ORDER BY id ASC"
+        ).fetchall()
+        assert len(rows) == 2
+
+        first_payload = json.loads(rows[0]["payload_json"])
+        second_payload = json.loads(rows[1]["payload_json"])
+        assert first_payload["telemetry"]["model"] == "gemini-3.5-flash-lite"
+        assert first_payload["extra"]["role_requested"] == "fast_extract"
+        assert second_payload["telemetry"]["model"] == "gemini-3.1-flash-lite-preview"
+        assert second_payload["extra"]["role_requested"] == "fast_extract"
+
+        chain_ok, reason = logger.verify_integrity()
+        assert chain_ok is True
+        assert reason is None

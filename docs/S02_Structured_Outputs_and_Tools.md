@@ -1,6 +1,6 @@
 # Stage 2: Structured Outputs, Deterministic Tools & Immutable Audit Ledger
 
-**Repository:** `finops-agentic-ai-2027` **Modules:** `data/init_ledger.py` & `stage_02_structured_outputs_tools/` **Status:** Completed, Verified & Committed (`SqliteLedger` defaults to `:memory:` for tests; `data/finops_ledger.db` initialized via `data/init_ledger.py` for persistent disk runs)
+**Repository:** `finops-agentic-ai-2027` **Modules:** `data/init_ledger.py` & `stage_02_structured_outputs_tools/` **Status:** Completed, Verified & Committed (`SqliteLedger` defaults to `:memory:` for tests; `data/finops_ledger.db` initialized via `data/init_ledger.py` for persistent disk runs; `AuditLogger.call_gemini_and_log` bridges `shared.llm_client.call_gemini_resilient` into `audit_ledger`)
 
 ---
 
@@ -8,12 +8,13 @@
 
 At 05:30 AM in the institutional trading lifecycle, raw clearing reports, custodian fee feeds (`FEE_FEED`), and SWIFT settlement instructions (`MT541`) must be validated, normalized, and computed with exact numerical precision before an operations desk can reconcile a **\$4,200,000** cash deficit or a **15,000-share** equity position break.
 
-Stage 2 establishes the deterministic reconciliation and audit core for `finops-agentic-ai-2027` by solving four concrete problems:
+Stage 2 establishes the deterministic reconciliation and audit core for `finops-agentic-ai-2027` by solving five concrete problems:
 
 1. **Strict Schema Enforcement:** How do we validate structured trade and LLM telemetry payloads via Pydantic v2 while rejecting binary floating-point inputs (`float`), forbidding unexpected fields, and normalizing currency codes?  
 2. **Exact Financial Arithmetic:** How do we eliminate IEEE 754 floating-point drift across gross settlement totals, foreign-exchange conversions, and basis-point deltas using `decimal.Decimal` and `ROUND_HALF_UP` quantization?  
 3. **Immutable Append-Only Ledger:** How do we persist audit events in SQLite with cryptographic SHA-256 hash-chaining (`previous_hash` \-\> `entry_hash`) and database-level `BEFORE UPDATE` / `BEFORE DELETE` triggers that block tampering?  
-4. **Test Isolation vs. Persistent Disk Ledger:** How do we keep `SqliteLedger` defaulting to `:memory:` for fast, isolated unit tests while initializing and querying `data/finops_ledger.db` via `data/init_ledger.py` for disk-backed truth-layer runs?
+4. **Test Isolation vs. Persistent Disk Ledger:** How do we keep `SqliteLedger` defaulting to `:memory:` for fast, isolated unit tests while initializing and querying `data/finops_ledger.db` via `data/init_ledger.py` for disk-backed truth-layer runs?  
+5. **Unified LLM Telemetry Logging:** How do we bridge routed LLM calls (`shared.llm_client.call_gemini_resilient`) into `AuditLogger` (`call_gemini_and_log`) so every call—including fallback model execution—is captured in `LlmTelemetry` and persisted in the hash-chained SQLite ledger?
 
 ---
 
@@ -64,7 +65,7 @@ finops-agentic-ai-2027/
 │   ├── schemas.py                       # Strict Pydantic v2 schemas (TradeRecord, LlmTelemetry)
 │   ├── decimal_calculator.py            # Exact Decimal arithmetic & ROUND_HALF_UP helpers
 │   ├── sqlite_ledger.py                 # Append-only SQLite store, SHA-256 chain & immutability triggers
-│   ├── audit_logger.py                  # AuditLogger service & hash-chain verification
+│   ├── audit_logger.py                  # AuditLogger service, call_gemini_and_log & hash-chain verification
 │   └── tests/
 │       └── test_stage_02.py             # Consolidated Stage 2 unit & integration suite
 ├── stage_03_investigating_breaks_mcp/   # Next active stage
@@ -79,7 +80,8 @@ finops-agentic-ai-2027/
 * **Persistence Strategy (`:memory:` vs. `data/finops_ledger.db`):** `SqliteLedger` defaults to `:memory:` for fast, isolated unit tests without file lock contention, while `data/finops_ledger.db` (gitignored via `*.db` rules) is explicitly passed for persistent on-disk truth-layer runs and Stage 3 MCP queries.  
 * **Strict Pydantic v2 Validation (`schemas.py`):** `TradeRecord` and `LlmTelemetry` forbid extra fields (`extra = "forbid"`), reject raw `float` inputs, normalize ISO currency codes, and compute exact derived settlement and token/cost totals.  
 * **Deterministic `Decimal` Arithmetic (`decimal_calculator.py`):** Centralizes `parse_exact_decimal`, `quantize_money` (`ROUND_HALF_UP`), `compute_gross_settlement`, `convert_fx_exact`, and `compute_bps_delta`, guarding against floats, booleans, division by zero, invalid FX rates, and zero baselines.  
-* **Append-Only Ledger & SHA-256 Chain (`sqlite_ledger.py` & `audit_logger.py`):** Links every audit entry via SHA-256 hashes, enforces database-level immutability with `BEFORE UPDATE` and `BEFORE DELETE` triggers (`prevent_audit_update`, `prevent_audit_delete`), and exposes `verify_integrity()` on `AuditLogger`.
+* **Append-Only Ledger & SHA-256 Chain (`sqlite_ledger.py` & `audit_logger.py`):** Links every audit entry via SHA-256 hashes, enforces database-level immutability with `BEFORE UPDATE` and `BEFORE DELETE` triggers (`prevent_audit_update`, `prevent_audit_delete`), and exposes `verify_integrity()` on `AuditLogger`.  
+* **Routed LLM Telemetry Bridge (`audit_logger.py`):** `AuditLogger.call_gemini_and_log` calls `shared.llm_client.call_gemini_resilient`, adapts the response telemetry into `LlmTelemetry` using exact `Decimal` parsing (converting `latency_ms` via `str(...)` at the boundary), stores `role_requested` and raw cost metadata in `extra`, and appends the event to `audit_ledger`.
 
 ---
 
@@ -87,7 +89,7 @@ finops-agentic-ai-2027/
 
 Stage 2 is verified across two complementary modes:
 
-1. **Isolated Automated Tests (`:memory:` and `tmp_path`):** `stage_02_structured_outputs_tools/tests/test_stage_02.py` consolidates calculator, schema, trigger, and integrity checks into a self-contained pytest suite without mutating `data/finops_ledger.db`.  
+1. **Isolated Automated Tests (`:memory:` and `tmp_path`):** `stage_02_structured_outputs_tools/tests/test_stage_02.py` consolidates calculator, schema, trigger, integrity, and routed Gemini telemetry logging checks (including primary-to-fallback model execution) into a self-contained pytest suite without mutating `data/finops_ledger.db`.  
 2. **Seeded Disk Ledger (`data/finops_ledger.db` via `data/init_ledger.py`):** Initializes the persistent ledger with the canonical `$4.2M` liquidity break scenario, covering both valid trade logging and malformed payload rejection:  
    * **`CHK-0530-01` (Valid Trade):** Quantized settlement ingested and appended to `audit_ledger` with SHA-256 hash `c3650f786742ba6c49445f2730500077afa9ff552c4450369cab3e0505a42733`.  
    * **`CHK-BAD-01` (Rejected Trade):** Malformed payload with an IEEE `float` quantity intercepted by schema validation and logged as a rejection event.
@@ -102,6 +104,7 @@ Stage 2 is verified across two complementary modes:
 | `invalid_trade_rejected` | `True` | **Passed** | `CHK-BAD-01` float quantity rejected by schema |
 | `hash_chain_valid` | `True` | **Passed** | `hash_chain_reason: None` across chained rows |
 | `append_only_enforced` | `True` | **Passed** | `BEFORE UPDATE` / `BEFORE DELETE` triggers active |
+| `gemini_telemetry_logged` | `True` | **Passed** | `call_gemini_and_log` logs primary & fallback calls with intact hash chain |
 
 ---
 
@@ -135,4 +138,4 @@ sqlite3 data/finops_ledger.db ".tables" ".headers on" ".mode box" "SELECT id, cr
 
 ## 6\. Handoff to Stage 3
 
-Stage 2 guarantees that all structured payloads, monetary calculations, and audit entries in `data/finops_ledger.db` are type-safe, exact in `decimal.Decimal`, and cryptographically chained. In **Stage 3 (`stage_03_investigating_breaks_mcp/`)**, bounded investigation loops and read-only Model Context Protocol (MCP) queries will inspect `data/finops_ledger.db` and custodian fixtures to diagnose operational breaks—such as the **\$4,200,000** cash deficit and **15,000-share** equity position break—within strict step and safety guardrails.
+Stage 2 guarantees that all structured payloads, monetary calculations, LLM call telemetry, and audit entries in `data/finops_ledger.db` are type-safe, exact in `decimal.Decimal`, and cryptographically chained. In **Stage 3 (`stage_03_investigating_breaks_mcp/`)**, bounded investigation loops and read-only Model Context Protocol (MCP) queries will inspect `data/finops_ledger.db` and custodian fixtures to diagnose operational breaks—such as the **\$4,200,000** cash deficit and **15,000-share** equity position break—within strict step and safety guardrails.
