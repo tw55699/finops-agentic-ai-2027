@@ -12,7 +12,7 @@ guardrails:
   # Free-tier pacing guardrails (0 means no artificial spacing beyond call latency)
   min_call_spacing_seconds:
     gemini-3.5-flash-lite: 4.2        # ~14.3 RPM (stays safely under 15 RPM free-tier cap)
-    gemini-3.1-flash-lite-preview: 4.2
+    gemini-3.1-flash-lite: 4.2
     gemini-4-hydrogen: 12.5           # ~4.8 RPM (stays safely under 5 RPM free-tier cap)
     gemini-decision-2: 0.35           # High RPM quota (200 RPM free tier)
     gemini-embedding-2-preview: 0.65  # ~92 RPM (stays safely under 100 RPM free-tier cap)
@@ -22,9 +22,9 @@ pricing_usd_per_1m_tokens:
   gemini-3.5-flash-lite:
     input: 0.30
     output: 2.50
-  gemini-3.1-flash-lite-preview:
-    input: 0.30
-    output: 2.50
+  gemini-3.1-flash-lite:
+    input: 0.25
+    output: 1.50
   gemini-4-hydrogen:
     input: 1.50
     output: 7.50
@@ -45,7 +45,7 @@ roles:
     provider: gemini
     primary_model: gemini-3.5-flash-lite
     fallbacks:
-      - gemini-3.1-flash-lite-preview
+      - gemini-3.1-flash-lite
     temperature: 0.0
     max_output_tokens: 1024
     response_mime_type: application/json
