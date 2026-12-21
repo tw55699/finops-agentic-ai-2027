@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 from pydantic import ValidationError
 import pytest
 
+from data import init_ledger
 from shared import llm_client
 from stage_02_structured_outputs_tools import (
     AuditLogger,
@@ -21,6 +22,10 @@ from stage_02_structured_outputs_tools import (
     convert_fx_exact,
     parse_exact_decimal,
     quantize_money,
+)
+from stage_02_structured_outputs_tools.schemas import (
+    parse_mt541_text,
+    parse_swift_locale_decimal,
 )
 
 
@@ -50,6 +55,7 @@ def _validate_and_log_trade(
     )
     extra: dict[str, object] = {
         "computed_net_settlement": str(net_settlement),
+        "idempotency_key": trade.idempotency_key or "",
     }
 
     if fx_rate is not None:
@@ -96,6 +102,8 @@ def _run_stage_02_checks(db_path: str | Path) -> dict[str, object]:
             "message_type": "MT541",
             "currency": "usd",
             "isin": "US88160R1014",
+            "sender_reference": "CHK-0530-01",
+            "settlement_timestamp": "2026-12-21T05:30:00+00:00",
             "quantity": "15000",
             "unit_price": "280.00",
             "fee_amount": "0.00",
@@ -190,6 +198,7 @@ class TestSchemas:
         )
         assert trade.currency == "EUR"
         assert trade.settlement_amount == Decimal("1002.25")
+        assert isinstance(trade.idempotency_key, str) and len(trade.idempotency_key) == 64
 
     def test_trade_record_rejects_float_and_extra_fields(self) -> None:
         with pytest.raises(ValidationError):
@@ -211,10 +220,140 @@ class TestSchemas:
                 unexpected_field="boom",
             )
 
+    @pytest.mark.parametrize(
+        "valid_ts",
+        [
+            "2026-12-21T05:30:00Z",
+            "2026-12-21T05:30:00+00:00",
+            "2026-12-21T13:30:00+08:00",
+        ],
+    )
+    def test_settlement_timestamp_accepts_tz_aware_iso_8601(self, valid_ts: str) -> None:
+        trade = TradeRecord(
+            trade_id="TRD-TS-OK",
+            message_type="MT541",
+            currency="USD",
+            settlement_timestamp=valid_ts,
+            quantity="10",
+            unit_price="100.00",
+        )
+        assert trade.settlement_timestamp == valid_ts
+
+    @pytest.mark.parametrize(
+        ("raw_ts", "expected_ts"),
+        [
+            ("  2026-12-21T05:30:00Z  ", "2026-12-21T05:30:00Z"),
+            (" 2026-12-21T05:30:00z ", "2026-12-21T05:30:00z"),
+        ],
+    )
+    def test_settlement_timestamp_strips_whitespace_and_preserves_z_case(
+        self, raw_ts: str, expected_ts: str
+    ) -> None:
+        trade = TradeRecord(
+            trade_id="TRD-TS-NORM",
+            message_type="MT541",
+            currency="USD",
+            settlement_timestamp=raw_ts,
+            quantity="10",
+            unit_price="100.00",
+        )
+        assert trade.settlement_timestamp == expected_ts
+
+    @pytest.mark.parametrize(
+        "invalid_ts",
+        [
+            "2026-12-21T05:30:00",
+            "2026-12-21",
+            "not-a-timestamp",
+        ],
+    )
+    def test_settlement_timestamp_rejects_naive_or_malformed_iso_8601(
+        self, invalid_ts: str
+    ) -> None:
+        with pytest.raises(ValidationError):
+            TradeRecord(
+                trade_id="TRD-TS-BAD",
+                message_type="MT541",
+                currency="USD",
+                settlement_timestamp=invalid_ts,
+                quantity="10",
+                unit_price="100.00",
+            )
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("15000,00", Decimal("15000.00")),
+            ("2,500.75", Decimal("2500.75")),
+            ("124.875,25", Decimal("124875.25")),
+            ("93,450.125", Decimal("93450.125")),
+        ],
+    )
+    def test_parse_swift_locale_decimal(self, raw: str, expected: Decimal) -> None:
+        assert parse_swift_locale_decimal(raw, field_name="amount") == expected
+
+    def test_from_mt541_text_and_deterministic_idempotency_key(self) -> None:
+        raw_mt541 = (
+            ":16R:GENL\n:20C::SEME//TRD20270512A01\n:23G:NEWM\n:16S:GENL\n"
+            ":16R:TRADDET\n:35B:ISIN US88160R1014\n:36B::SETT//UNIT/15000,00\n"
+            ":19A::SETT//USD4200000,00\n:16S:TRADDET"
+        )
+        parsed = parse_mt541_text(raw_mt541)
+        assert parsed["isin"] == "US88160R1014"
+        assert parsed["currency"] == "USD"
+        assert parsed["quantity"] == Decimal("15000.00")
+
+        t1 = TradeRecord.from_mt541_text(
+            raw_mt541,
+            trade_id="MT541-001",
+            settlement_timestamp="2026-12-21T05:30:00Z",
+        )
+        t2 = TradeRecord.from_mt541_text(
+            raw_mt541,
+            trade_id="MT541-001",
+            settlement_timestamp="2026-12-21T05:30:00Z",
+        )
+        assert t1.idempotency_key == t2.idempotency_key
+        assert t1.sender_reference == "TRD20270512A01"
+
+        ledger = SqliteLedger(":memory:")
+        logger = AuditLogger(ledger)
+        hash_1 = logger.log_event(
+            "MT541_INGESTED",
+            trade=t1,
+            created_at_utc="2026-12-21T05:30:01+00:00",
+        )
+        hash_2 = logger.log_event(
+            "MT541_REDELIVERED",
+            trade=t2,
+            created_at_utc="2026-12-21T05:30:02+00:00",
+        )
+        assert hash_1 != hash_2
+
+        rows = ledger.conn.execute(
+            "SELECT payload_json, entry_hash FROM audit_ledger ORDER BY id ASC"
+        ).fetchall()
+        assert len(rows) == 2
+        payload_1 = json.loads(rows[0]["payload_json"])
+        payload_2 = json.loads(rows[1]["payload_json"])
+        assert payload_1["idempotency_key"] == t1.idempotency_key
+        assert payload_2["idempotency_key"] == t2.idempotency_key
+        assert rows[0]["entry_hash"] == hash_1
+        assert rows[1]["entry_hash"] == hash_2
+
+        chain_ok, chain_reason = logger.verify_integrity()
+        assert chain_ok is True
+        assert chain_reason is None
+
+    def test_from_mt541_text_rejects_missing_required_tags(self) -> None:
+        incomplete_mt541 = ":16R:GENL\n:20C::SEME//BAD-01\n:35B:ISIN US88160R1014\n"
+        with pytest.raises(ValueError, match="missing required"):
+            TradeRecord.from_mt541_text(incomplete_mt541, trade_id="MT541-BAD")
+
     def test_llm_telemetry_totals_and_cost(self) -> None:
         telemetry = LlmTelemetry(
             provider="gemini",
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             prompt_tokens=500_000,
             completion_tokens=100_000,
             input_cost_per_1m_usd="0.30",
@@ -233,6 +372,8 @@ class TestSqliteLedgerAndAuditLogger:
             trade_id="TRD-100",
             message_type="MT541",
             currency="USD",
+            sender_reference="TRD-100",
+            settlement_timestamp="2026-12-17T14:00:00+00:00",
             quantity="10",
             unit_price="25.00",
             fee_amount="1.00",
@@ -258,6 +399,12 @@ class TestSqliteLedgerAndAuditLogger:
             telemetry=telemetry,
             created_at_utc="2026-12-17T14:00:01+00:00",
         )
+
+        rows = ledger.conn.execute(
+            "SELECT payload_json FROM audit_ledger ORDER BY id ASC"
+        ).fetchall()
+        first_payload = json.loads(rows[0]["payload_json"])
+        assert first_payload["idempotency_key"] == trade.idempotency_key
 
         ok, reason = logger.verify_integrity()
         assert ok is True
@@ -337,6 +484,33 @@ class TestLedgerChecks:
         assert summary["hash_chain_valid"] is True
         assert summary["hash_chain_reason"] is None
         assert summary["append_only_enforced"] is True
+
+    def test_seed_morning_crisis_ledger_end_to_end(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(init_ledger, "DATA_DIR", tmp_path)
+        db_file = tmp_path / "finops.db"
+        ok, reason = init_ledger.seed_morning_crisis_ledger(db_file)
+        assert ok is True
+        assert reason is None
+
+        conn = sqlite3.connect(db_file)
+        conn.row_factory = sqlite3.Row
+        try:
+            pos_row = conn.execute(
+                "SELECT idempotency_key FROM positions_and_cash WHERE account_id = 'PB-PRIME-01'"
+            ).fetchone()
+            audit_row = conn.execute(
+                "SELECT payload_json FROM audit_ledger WHERE event_type = 'UNRECORDED_SETTLEMENT_PAYOUT'"
+            ).fetchone()
+        finally:
+            conn.close()
+
+        assert pos_row is not None
+        assert audit_row is not None
+        payload = json.loads(audit_row["payload_json"])
+        assert pos_row["idempotency_key"] == payload["idempotency_key"]
+        assert payload["trade"]["idempotency_key"] == pos_row["idempotency_key"]
 
 
 class TestGeminiTelemetryLogging:

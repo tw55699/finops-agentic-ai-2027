@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import json
 from typing import Any
 
@@ -35,6 +36,8 @@ class AuditLogger:
 
         if trade is not None:
             payload_dict["trade"] = trade.model_dump(mode="json")
+            if trade.idempotency_key:
+                payload_dict["idempotency_key"] = trade.idempotency_key
 
         if telemetry is not None:
             telemetry_payload = telemetry.model_dump(mode="json")
@@ -79,10 +82,12 @@ class AuditLogger:
             raw_telemetry["estimated_cost_usd"], field_name="estimated_cost_usd"
         )
 
-        if total_tokens > 0 and estimated_cost > 0:
-            effective_rate_per_1m = (estimated_cost * 1_000_000) / total_tokens
+        if total_tokens > 0 and estimated_cost > Decimal("0"):
+            effective_rate_per_1m: Decimal = (
+                estimated_cost * Decimal("1000000")
+            ) / Decimal(total_tokens)
         else:
-            effective_rate_per_1m = 0
+            effective_rate_per_1m = Decimal("0")
 
         raw_latency = raw_telemetry["latency_ms"]
         latency_input = (
