@@ -1,6 +1,6 @@
 # Stage 2: Structured Outputs, Deterministic Tools & Immutable Audit Ledger
 
-**Repository:** `finops-agentic-ai-2027` \| **Modules:** `data/init_ledger.py`, `stage_02_structured_outputs_tools/` \| **Status:** Verified (50 tests passing in isolated runs; disk ledger initialized via `data/init_ledger.py`)
+**Repository:** `finops-agentic-ai-2027` \| **Modules:** `data/init_ledger.py`, `stage_02_structured_outputs_tools/` \| **Status:** Verified (51 tests passing in isolated runs; disk ledger initialized via `data/init_ledger.py`)
 
 ---
 
@@ -45,7 +45,7 @@ finops-agentic-ai-2027/
 
 | Check | Result | Scope |
 | :---- | :---- | :---- |
-| `test_stage_02.py` | **50 passed** | Decimal guards, reconciliation states, idempotency independence, SWIFT grouping, primary/fallback telemetry, 500 synthetic trades, `tmp_path` seed |
+| `test_stage_02.py` | **51 passed** | Decimal guards, reconciliation states, idempotency independence, SWIFT grouping, primary/fallback telemetry, 500 synthetic trades, `tmp_path` seed |
 | Hash-chain integrity | `(True, None)` | `:memory:`, `tmp_path`, and disk ledger verification |
 | Immutability triggers | Enforced | `prevent_audit_update` and `prevent_audit_delete` active |
 

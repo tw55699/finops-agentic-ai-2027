@@ -261,8 +261,8 @@ class TestSchemas:
             fee_amount=matched.fee_amount,
         )
 
-        # Also check that a separately constructed mismatch view with no precomputed key
-        # derives the same key via compute_trade_idempotency_key.
+        # Separately constructed mismatch view with no precomputed key must derive
+        # the same key from its source fields.
         mismatched_view = TradeRecord.model_construct(
             **{
                 **matched.model_dump(exclude={"idempotency_key"}),
@@ -287,20 +287,6 @@ class TestSchemas:
         assert mismatched_view.reconciliation_status == "SETTLEMENT_MISMATCH"
         assert matched.idempotency_key == matched_key == view_key
 
-    def test_idempotency_key_changes_when_unit_price_changes(self) -> None:
-        base_kwargs = {
-            "trade_id": "TRD-IDEM-01",
-            "message_type": "MT541",
-            "currency": "USD",
-            "quantity": "50",
-            "fee_amount": "2.50",
-            "settlement_amount": "1002.25",
-        }
-        original = TradeRecord(**base_kwargs, unit_price="19.995")
-        repriced = TradeRecord(**base_kwargs, unit_price="20.000")
-
-        assert original.idempotency_key != repriced.idempotency_key
-
     def test_idempotency_key_changes_when_source_settlement_changes(self) -> None:
         base_kwargs = {
             "trade_id": "TRD-IDEM-01",
@@ -316,6 +302,20 @@ class TestSchemas:
         assert original.reconciliation_status == "MATCHED"
         assert revised.reconciliation_status == "SETTLEMENT_MISMATCH"
         assert original.idempotency_key != revised.idempotency_key
+
+    def test_idempotency_key_changes_when_unit_price_changes(self) -> None:
+        base_kwargs = {
+            "trade_id": "TRD-IDEM-01",
+            "message_type": "MT541",
+            "currency": "USD",
+            "quantity": "50",
+            "fee_amount": "2.50",
+            "settlement_amount": "1002.25",
+        }
+        original = TradeRecord(**base_kwargs, unit_price="19.995")
+        repriced = TradeRecord(**base_kwargs, unit_price="20.000")
+
+        assert original.idempotency_key != repriced.idempotency_key
 
     def test_settlement_rounding_at_currency_precision_boundary(self) -> None:
         rounded_up = TradeRecord(
@@ -515,6 +515,8 @@ class TestSchemas:
         )
         assert t1.idempotency_key == t2.idempotency_key
         assert t1.sender_reference == "TRD20270512A01"
+        assert t1.settlement_amount == Decimal("4200000.00")
+        assert t1.reconciliation_status == "MATCHED"
 
         ledger = SqliteLedger(":memory:")
         logger = AuditLogger(ledger)
@@ -544,6 +546,34 @@ class TestSchemas:
         chain_ok, chain_reason = logger.verify_integrity()
         assert chain_ok is True
         assert chain_reason is None
+
+    def test_from_mt541_text_preserves_non_exact_division_and_flags_price_mismatch(self) -> None:
+        non_exact_mt541 = (
+            ":16R:GENL\n:20C::SEME//TRD-NONEXACT\n:16S:GENL\n"
+            ":16R:TRADDET\n:35B:ISIN US88160R1014\n:36B::SETT//UNIT/3\n"
+            ":19A::SETT//USD10.00\n:16S:TRADDET"
+        )
+        non_exact = TradeRecord.from_mt541_text(
+            non_exact_mt541,
+            trade_id="MT541-NONEXACT",
+        )
+        assert non_exact.settlement_amount == Decimal("10.00")
+        assert non_exact.reconciliation_status in {"MATCHED", "SETTLEMENT_MISMATCH"}
+
+        priced_mt541 = (
+            ":16R:GENL\n:20C::SEME//TRD-PRICE-CHK\n:16S:GENL\n"
+            ":16R:TRADDET\n:35B:ISIN US88160R1014\n:36B::SETT//UNIT/15000,00\n"
+            ":19A::SETT//USD4200000,00\n:16S:TRADDET"
+        )
+        mismatch = TradeRecord.from_mt541_text(
+            priced_mt541,
+            trade_id="MT541-MISMATCH",
+            unit_price="279.00",
+        )
+        assert mismatch.settlement_amount == Decimal("4200000.00")
+        assert mismatch.expected_settlement_amount == Decimal("4185000.00")
+        assert mismatch.settlement_variance == Decimal("15000.00")
+        assert mismatch.reconciliation_status == "SETTLEMENT_MISMATCH"
 
     def test_from_mt541_text_rejects_missing_required_tags(self) -> None:
         incomplete_mt541 = ":16R:GENL\n:20C::SEME//BAD-01\n:35B:ISIN US88160R1014\n"

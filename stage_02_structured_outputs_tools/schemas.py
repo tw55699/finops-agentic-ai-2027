@@ -257,10 +257,16 @@ class TradeRecord(BaseModel):
         trade_id: str,
         settlement_timestamp: str | None = None,
         fee_amount: Decimal | str = Decimal("0.00"),
+        unit_price: Decimal | str | None = None,
     ) -> TradeRecord:
         parsed = parse_mt541_text(raw_text)
-        if parsed["currency"] is None or parsed["quantity"] is None or parsed["unit_price"] is None:
+        parsed_qty = parsed["quantity"]
+        parsed_settlement = parsed["settlement_amount"]
+        resolved_price = unit_price if unit_price is not None else parsed["unit_price"]
+
+        if parsed["currency"] is None or parsed_qty is None or resolved_price is None:
             raise ValueError("MT541 payload missing required :19A: or :36B: fields")
+
         return cls(
             trade_id=trade_id,
             message_type="MT541",
@@ -269,9 +275,10 @@ class TradeRecord(BaseModel):
             sender_reference=parsed["sender_reference"],  # type: ignore[arg-type]
             settlement_timestamp=settlement_timestamp,
             raw_swift_message=raw_text,
-            quantity=parsed["quantity"],  # type: ignore[arg-type]
-            unit_price=parsed["unit_price"],  # type: ignore[arg-type]
+            quantity=parsed_qty,  # type: ignore[arg-type]
+            unit_price=resolved_price,  # type: ignore[arg-type]
             fee_amount=fee_amount,
+            settlement_amount=parsed_settlement,  # type: ignore[arg-type]
         )
 
 
