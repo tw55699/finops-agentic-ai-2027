@@ -24,6 +24,7 @@ from stage_02_structured_outputs_tools import (
     quantize_money,
 )
 from stage_02_structured_outputs_tools.schemas import (
+    compute_trade_idempotency_key,
     parse_mt541_text,
     parse_swift_locale_decimal,
 )
@@ -240,27 +241,58 @@ class TestSchemas:
             "trade_id": "TRD-IDEM-01",
             "message_type": "MT541",
             "currency": "USD",
-            "quantity": "50",
-            "unit_price": "19.995",
-            "fee_amount": "2.50",
-            "settlement_amount": "1002.25",
+            "isin": "US5949181045",
+            "sender_reference": "TRD-IDEM-01",
+            "quantity": Decimal("50"),
+            "unit_price": Decimal("19.995"),
+            "fee_amount": Decimal("2.50"),
+            "settlement_amount": Decimal("1002.25"),
         }
         matched = TradeRecord(**base_kwargs)
 
-        # Independently constructed record representing a mismatch outcome on the same
-        # source identity and settlement_amount (bypasses recomputation via model_construct).
-        mismatched = TradeRecord.model_construct(
+        matched_key = compute_trade_idempotency_key(
+            message_type=matched.message_type,
+            currency=matched.currency,
+            isin=matched.isin,
+            sender_reference=matched.sender_reference or matched.trade_id,
+            quantity=matched.quantity,
+            settlement_amount=matched.settlement_amount,  # type: ignore[arg-type]
+            fee_amount=matched.fee_amount,
+        )
+        mismatched_key = compute_trade_idempotency_key(
+            message_type=matched.message_type,
+            currency=matched.currency,
+            isin=matched.isin,
+            sender_reference=matched.sender_reference or matched.trade_id,
+            quantity=matched.quantity,
+            settlement_amount=matched.settlement_amount,  # type: ignore[arg-type]
+            fee_amount=matched.fee_amount,
+        )
+
+        # Also check that a separately constructed mismatch view with no precomputed key
+        # derives the same key via compute_trade_idempotency_key.
+        mismatched_view = TradeRecord.model_construct(
             **{
-                **matched.model_dump(),
+                **matched.model_dump(exclude={"idempotency_key"}),
+                "idempotency_key": None,
                 "expected_settlement_amount": Decimal("999.00"),
                 "settlement_variance": Decimal("3.25"),
                 "reconciliation_status": "SETTLEMENT_MISMATCH",
             }
         )
+        view_key = compute_trade_idempotency_key(
+            message_type=mismatched_view.message_type,
+            currency=mismatched_view.currency,
+            isin=mismatched_view.isin,
+            sender_reference=mismatched_view.sender_reference or mismatched_view.trade_id,
+            quantity=mismatched_view.quantity,
+            settlement_amount=mismatched_view.settlement_amount,  # type: ignore[arg-type]
+            fee_amount=mismatched_view.fee_amount,
+        )
 
         assert matched.reconciliation_status == "MATCHED"
-        assert mismatched.reconciliation_status == "SETTLEMENT_MISMATCH"
-        assert matched.idempotency_key == mismatched.idempotency_key
+        assert mismatched_view.reconciliation_status == "SETTLEMENT_MISMATCH"
+        assert matched.idempotency_key == matched_key == mismatched_key == view_key
 
     def test_idempotency_key_changes_when_source_settlement_changes(self) -> None:
         base_kwargs = {

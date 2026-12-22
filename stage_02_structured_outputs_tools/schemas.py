@@ -21,6 +21,31 @@ QTY_19A_RE = re.compile(r"^(?::?[^A-Z]*)?([A-Z]{3})\s*([0-9][0-9.,]*)$")
 QTY_36B_RE = re.compile(r"^(?::?[^/]+//(?:UNIT|FAMT)/)([0-9][0-9.,]*)$")
 
 
+def compute_trade_idempotency_key(
+    *,
+    message_type: str,
+    currency: str,
+    isin: str | None,
+    sender_reference: str,
+    quantity: Decimal,
+    settlement_amount: Decimal,
+    fee_amount: Decimal,
+) -> str:
+    """Compute deterministic SHA-256 idempotency key from immutable business fields."""
+    canonical = {
+        "message_type": message_type,
+        "currency": currency,
+        "isin": isin,
+        "sender_reference": sender_reference,
+        "quantity": str(quantity),
+        "settlement_amount": str(settlement_amount),
+        "fee_amount": str(fee_amount),
+    }
+    return hashlib.sha256(
+        json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 def parse_swift_locale_decimal(raw: str, *, field_name: str) -> Decimal:
     """Convert SWIFT/locale numeric strings (e.g. '124.875,25' or '93,450.125') to Decimal."""
     cleaned = raw.strip().replace(" ", "")
@@ -210,21 +235,15 @@ class TradeRecord(BaseModel):
             self.reconciliation_status = "SETTLEMENT_MISMATCH"
 
         if not self.idempotency_key:
-            canonical = {
-                "message_type": self.message_type,
-                "currency": self.currency,
-                "isin": self.isin,
-                "sender_reference": self.sender_reference or self.trade_id,
-                "quantity": str(self.quantity),
-                "settlement_amount": str(self.settlement_amount),
-                "fee_amount": str(self.fee_amount),
-            }
-            digest = hashlib.sha256(
-                json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode(
-                    "utf-8"
-                )
-            ).hexdigest()
-            self.idempotency_key = digest
+            self.idempotency_key = compute_trade_idempotency_key(
+                message_type=self.message_type,
+                currency=self.currency,
+                isin=self.isin,
+                sender_reference=self.sender_reference or self.trade_id,
+                quantity=self.quantity,
+                settlement_amount=self.settlement_amount,
+                fee_amount=self.fee_amount,
+            )
         return self
 
     @classmethod
