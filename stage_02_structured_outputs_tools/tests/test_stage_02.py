@@ -256,6 +256,7 @@ class TestSchemas:
             isin=matched.isin,
             sender_reference=matched.sender_reference or matched.trade_id,
             quantity=matched.quantity,
+            unit_price=matched.unit_price,
             settlement_amount=matched.settlement_amount,  # type: ignore[arg-type]
             fee_amount=matched.fee_amount,
         )
@@ -265,6 +266,7 @@ class TestSchemas:
             isin=matched.isin,
             sender_reference=matched.sender_reference or matched.trade_id,
             quantity=matched.quantity,
+            unit_price=matched.unit_price,
             settlement_amount=matched.settlement_amount,  # type: ignore[arg-type]
             fee_amount=matched.fee_amount,
         )
@@ -286,6 +288,7 @@ class TestSchemas:
             isin=mismatched_view.isin,
             sender_reference=mismatched_view.sender_reference or mismatched_view.trade_id,
             quantity=mismatched_view.quantity,
+            unit_price=mismatched_view.unit_price,
             settlement_amount=mismatched_view.settlement_amount,  # type: ignore[arg-type]
             fee_amount=mismatched_view.fee_amount,
         )

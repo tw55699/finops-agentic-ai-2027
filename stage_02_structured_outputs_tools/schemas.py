@@ -28,6 +28,7 @@ def compute_trade_idempotency_key(
     isin: str | None,
     sender_reference: str,
     quantity: Decimal,
+    unit_price: Decimal,
     settlement_amount: Decimal,
     fee_amount: Decimal,
 ) -> str:
@@ -38,6 +39,7 @@ def compute_trade_idempotency_key(
         "isin": isin,
         "sender_reference": sender_reference,
         "quantity": str(quantity),
+        "unit_price": str(unit_price),
         "settlement_amount": str(settlement_amount),
         "fee_amount": str(fee_amount),
     }
@@ -241,6 +243,7 @@ class TradeRecord(BaseModel):
                 isin=self.isin,
                 sender_reference=self.sender_reference or self.trade_id,
                 quantity=self.quantity,
+                unit_price=self.unit_price,
                 settlement_amount=self.settlement_amount,
                 fee_amount=self.fee_amount,
             )
