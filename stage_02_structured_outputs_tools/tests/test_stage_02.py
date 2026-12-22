@@ -423,8 +423,12 @@ class TestSchemas:
         assert parse_swift_locale_decimal(raw, field_name="amount") == expected
 
     def test_parse_swift_locale_decimal_ambiguous_three_digit_comma(self) -> None:
-        # Documented parser behavior: single comma with 3 trailing digits parses as 3-decimal value.
-        assert parse_swift_locale_decimal("1,234", field_name="amount") == Decimal("1.234")
+        # Ambiguous single comma + 3 digits: prefer US thousands grouping.
+        assert parse_swift_locale_decimal("1,234", field_name="amount") == Decimal("1234")
+
+    def test_parse_swift_locale_decimal_ambiguous_three_digit_dot(self) -> None:
+        # Ambiguous single dot + 3 digits: prefer US decimal separator.
+        assert parse_swift_locale_decimal("1.234", field_name="amount") == Decimal("1.234")
 
     def test_from_mt541_text_and_deterministic_idempotency_key(self) -> None:
         raw_mt541 = (

@@ -36,7 +36,11 @@ def parse_swift_locale_decimal(raw: str, *, field_name: str) -> Decimal:
             normalized = cleaned.replace(",", "")
     elif "," in cleaned:
         parts = cleaned.split(",")
-        if len(parts) == 2 and len(parts[1]) in (1, 2, 3):
+        if len(parts) == 2 and len(parts[1]) == 3:
+            # Ambiguous single comma + 3 digits: prefer US thousands grouping.
+            normalized = "".join(parts)
+        elif len(parts) == 2 and len(parts[1]) in (1, 2):
+            # Decimal comma.
             normalized = f"{parts[0]}.{parts[1]}"
         else:
             normalized = cleaned.replace(",", "")
