@@ -213,8 +213,6 @@ class TradeRecord(BaseModel):
                 "sender_reference": self.sender_reference or self.trade_id,
                 "quantity": str(self.quantity),
                 "settlement_amount": str(self.settlement_amount),
-                "expected_settlement_amount": str(self.expected_settlement_amount),
-                "reconciliation_status": self.reconciliation_status,
                 "fee_amount": str(self.fee_amount),
             }
             digest = hashlib.sha256(

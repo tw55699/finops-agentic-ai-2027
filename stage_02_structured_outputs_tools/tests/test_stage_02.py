@@ -235,6 +235,26 @@ class TestSchemas:
         assert trade.settlement_variance == Decimal("2.75")
         assert trade.reconciliation_status == "SETTLEMENT_MISMATCH"
 
+    def test_idempotency_key_independent_of_reconciliation_outcome(self) -> None:
+        matched = TradeRecord(
+            trade_id="TRD-IDEM-01",
+            message_type="MT541",
+            currency="USD",
+            quantity="50",
+            unit_price="19.995",
+            fee_amount="2.50",
+            settlement_amount="1002.25",
+        )
+        mismatched = matched.model_copy(
+            update={
+                "reconciliation_status": "SETTLEMENT_MISMATCH",
+                "settlement_variance": Decimal("-3.25"),
+            }
+        )
+        assert matched.reconciliation_status == "MATCHED"
+        assert mismatched.reconciliation_status == "SETTLEMENT_MISMATCH"
+        assert matched.idempotency_key == mismatched.idempotency_key
+
     def test_settlement_rounding_at_currency_precision_boundary(self) -> None:
         rounded_up = TradeRecord(
             trade_id="TRD-RND-UP",
@@ -401,6 +421,10 @@ class TestSchemas:
     )
     def test_parse_swift_locale_decimal(self, raw: str, expected: Decimal) -> None:
         assert parse_swift_locale_decimal(raw, field_name="amount") == expected
+
+    def test_parse_swift_locale_decimal_ambiguous_three_digit_comma(self) -> None:
+        # Documented parser behavior: single comma with 3 trailing digits parses as 3-decimal value.
+        assert parse_swift_locale_decimal("1,234", field_name="amount") == Decimal("1.234")
 
     def test_from_mt541_text_and_deterministic_idempotency_key(self) -> None:
         raw_mt541 = (
@@ -793,6 +817,76 @@ roles:
             + Decimal(payload["extra"]["output_cost_usd"])
             == Decimal(payload["telemetry"]["estimated_cost_usd"])
         )
+
+    def test_fallback_model_uses_fallback_pricing_rates_not_primary(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(llm_client, "_LAST_CALL_BY_MODEL", {})
+        monkeypatch.setattr(llm_client.time, "sleep", lambda _: None)
+
+        cfg_file = tmp_path / "model_routing.yaml"
+        cfg_file.write_text(
+            """
+guardrails:
+  max_retries_per_model: 0
+  retry_backoff_seconds: 0.0
+pricing_usd_per_1m_tokens:
+  primary-model:
+    input: 1.50
+    output: 7.50
+  fallback-model:
+    input: 0.25
+    output: 1.50
+roles:
+  fast_extract:
+    primary_model: primary-model
+    fallbacks:
+      - fallback-model
+""",
+            encoding="utf-8",
+        )
+
+        fallback_resp = SimpleNamespace(
+            text="fallback-ok",
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=200_000,
+                candidates_token_count=50_000,
+            ),
+        )
+
+        def side_effect(model: str, contents: str, config: object):
+            if model == "primary-model":
+                raise RuntimeError("429 RESOURCE_EXHAUSTED")
+            return fallback_resp
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.side_effect = side_effect
+
+        ledger = SqliteLedger(":memory:")
+        logger = AuditLogger(ledger)
+
+        text, telemetry, _ = logger.call_gemini_and_log(
+            prompt="Fallback rate check",
+            role="fast_extract",
+            config_path=str(cfg_file),
+            client=mock_client,
+            created_at_utc="2026-12-22T03:05:00+00:00",
+        )
+
+        assert text == "fallback-ok"
+        assert telemetry.model == "fallback-model"
+        assert telemetry.input_cost_per_1m_usd == Decimal("0.25")
+        assert telemetry.output_cost_per_1m_usd == Decimal("1.50")
+        assert telemetry.estimated_cost_usd == Decimal("0.125000")
+
+        row = ledger.conn.execute(
+            "SELECT payload_json FROM audit_ledger ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        payload = json.loads(row["payload_json"])
+        assert payload["telemetry"]["model"] == "fallback-model"
+        assert payload["extra"]["pricing_source"] == "config_pricing_usd_per_1m_tokens"
+        assert Decimal(payload["telemetry"]["input_cost_per_1m_usd"]) == Decimal("0.25")
+        assert Decimal(payload["telemetry"]["output_cost_per_1m_usd"]) == Decimal("1.50")
 
 
 class TestBulkSyntheticTrades:
