@@ -236,24 +236,47 @@ class TestSchemas:
         assert trade.reconciliation_status == "SETTLEMENT_MISMATCH"
 
     def test_idempotency_key_independent_of_reconciliation_outcome(self) -> None:
-        matched = TradeRecord(
-            trade_id="TRD-IDEM-01",
-            message_type="MT541",
-            currency="USD",
-            quantity="50",
-            unit_price="19.995",
-            fee_amount="2.50",
-            settlement_amount="1002.25",
-        )
-        mismatched = matched.model_copy(
-            update={
+        base_kwargs = {
+            "trade_id": "TRD-IDEM-01",
+            "message_type": "MT541",
+            "currency": "USD",
+            "quantity": "50",
+            "unit_price": "19.995",
+            "fee_amount": "2.50",
+            "settlement_amount": "1002.25",
+        }
+        matched = TradeRecord(**base_kwargs)
+
+        # Independently constructed record representing a mismatch outcome on the same
+        # source identity and settlement_amount (bypasses recomputation via model_construct).
+        mismatched = TradeRecord.model_construct(
+            **{
+                **matched.model_dump(),
+                "expected_settlement_amount": Decimal("999.00"),
+                "settlement_variance": Decimal("3.25"),
                 "reconciliation_status": "SETTLEMENT_MISMATCH",
-                "settlement_variance": Decimal("-3.25"),
             }
         )
+
         assert matched.reconciliation_status == "MATCHED"
         assert mismatched.reconciliation_status == "SETTLEMENT_MISMATCH"
         assert matched.idempotency_key == mismatched.idempotency_key
+
+    def test_idempotency_key_changes_when_source_settlement_changes(self) -> None:
+        base_kwargs = {
+            "trade_id": "TRD-IDEM-01",
+            "message_type": "MT541",
+            "currency": "USD",
+            "quantity": "50",
+            "unit_price": "19.995",
+            "fee_amount": "2.50",
+        }
+        original = TradeRecord(**base_kwargs, settlement_amount="1002.25")
+        revised = TradeRecord(**base_kwargs, settlement_amount="1005.00")
+
+        assert original.reconciliation_status == "MATCHED"
+        assert revised.reconciliation_status == "SETTLEMENT_MISMATCH"
+        assert original.idempotency_key != revised.idempotency_key
 
     def test_settlement_rounding_at_currency_precision_boundary(self) -> None:
         rounded_up = TradeRecord(
