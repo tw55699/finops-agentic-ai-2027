@@ -558,7 +558,9 @@ class TestSchemas:
             trade_id="MT541-NONEXACT",
         )
         assert non_exact.settlement_amount == Decimal("10.00")
-        assert non_exact.reconciliation_status in {"MATCHED", "SETTLEMENT_MISMATCH"}
+        assert non_exact.expected_settlement_amount == Decimal("10.00")
+        assert non_exact.settlement_variance == Decimal("0.00")
+        assert non_exact.reconciliation_status == "MATCHED"
 
         priced_mt541 = (
             ":16R:GENL\n:20C::SEME//TRD-PRICE-CHK\n:16S:GENL\n"

@@ -259,6 +259,12 @@ class TradeRecord(BaseModel):
         fee_amount: Decimal | str = Decimal("0.00"),
         unit_price: Decimal | str | None = None,
     ) -> TradeRecord:
+        """Build a TradeRecord from MT541 text while preserving :19A: settlement.
+
+        Note: When `unit_price` is omitted, it is inferred from `:19A: / :36B:`
+        assuming `fee_amount == 0`; supply an explicit `unit_price` for
+        independent price or fee-adjusted reconciliation.
+        """
         parsed = parse_mt541_text(raw_text)
         parsed_qty = parsed["quantity"]
         parsed_settlement = parsed["settlement_amount"]
