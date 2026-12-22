@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import json
 from pathlib import Path
 import sqlite3
@@ -56,6 +56,8 @@ def _validate_and_log_trade(
     extra: dict[str, object] = {
         "computed_net_settlement": str(net_settlement),
         "idempotency_key": trade.idempotency_key or "",
+        "reconciliation_status": trade.reconciliation_status,
+        "settlement_variance": str(trade.settlement_variance),
     }
 
     if fx_rate is not None:
@@ -198,7 +200,115 @@ class TestSchemas:
         )
         assert trade.currency == "EUR"
         assert trade.settlement_amount == Decimal("1002.25")
+        assert trade.expected_settlement_amount == Decimal("1002.25")
+        assert trade.settlement_variance == Decimal("0.00")
+        assert trade.reconciliation_status == "COMPUTED"
         assert isinstance(trade.idempotency_key, str) and len(trade.idempotency_key) == 64
+
+    def test_settlement_amount_matching_supplied_value(self) -> None:
+        trade = TradeRecord(
+            trade_id="TRD-MATCH-01",
+            message_type="MT541",
+            currency="USD",
+            quantity="50",
+            unit_price="19.995",
+            fee_amount="2.50",
+            settlement_amount="1002.25",
+        )
+        assert trade.settlement_amount == Decimal("1002.25")
+        assert trade.expected_settlement_amount == Decimal("1002.25")
+        assert trade.settlement_variance == Decimal("0.00")
+        assert trade.reconciliation_status == "MATCHED"
+
+    def test_settlement_amount_mismatch_preserved_and_flagged(self) -> None:
+        trade = TradeRecord(
+            trade_id="TRD-MIS-01",
+            message_type="MT541",
+            currency="USD",
+            quantity="50",
+            unit_price="19.995",
+            fee_amount="2.50",
+            settlement_amount="1005.00",
+        )
+        assert trade.settlement_amount == Decimal("1005.00")
+        assert trade.expected_settlement_amount == Decimal("1002.25")
+        assert trade.settlement_variance == Decimal("2.75")
+        assert trade.reconciliation_status == "SETTLEMENT_MISMATCH"
+
+    def test_settlement_rounding_at_currency_precision_boundary(self) -> None:
+        rounded_up = TradeRecord(
+            trade_id="TRD-RND-UP",
+            message_type="FEE_FEED",
+            currency="USD",
+            quantity="1",
+            unit_price="1.005",
+            fee_amount="0.00",
+            settlement_amount="1.01",
+        )
+        assert rounded_up.reconciliation_status == "MATCHED"
+        assert rounded_up.settlement_variance == Decimal("0.00")
+
+        unrounded_mismatch = TradeRecord(
+            trade_id="TRD-RND-MIS",
+            message_type="FEE_FEED",
+            currency="USD",
+            quantity="1",
+            unit_price="1.005",
+            fee_amount="0.00",
+            settlement_amount="1.00",
+        )
+        assert unrounded_mismatch.settlement_amount == Decimal("1.00")
+        assert unrounded_mismatch.expected_settlement_amount == Decimal("1.01")
+        assert unrounded_mismatch.settlement_variance == Decimal("-0.01")
+        assert unrounded_mismatch.reconciliation_status == "SETTLEMENT_MISMATCH"
+
+    def test_zero_and_negative_values_in_settlement_and_math(self) -> None:
+        zero_fee = TradeRecord(
+            trade_id="TRD-FEE-0",
+            message_type="MT541",
+            currency="USD",
+            quantity="10",
+            unit_price="25.00",
+            fee_amount="0.00",
+        )
+        assert zero_fee.settlement_amount == Decimal("250.00")
+        assert zero_fee.reconciliation_status == "COMPUTED"
+
+        with pytest.raises(ValidationError):
+            TradeRecord(
+                trade_id="TRD-FEE-NEG",
+                message_type="MT541",
+                currency="USD",
+                quantity="10",
+                unit_price="25.00",
+                fee_amount="-1.00",
+            )
+
+        neg_settlement = TradeRecord(
+            trade_id="TRD-SET-NEG",
+            message_type="MT541",
+            currency="USD",
+            quantity="10",
+            unit_price="25.00",
+            settlement_amount="-250.00",
+        )
+        assert neg_settlement.settlement_amount == Decimal("-250.00")
+        assert neg_settlement.settlement_variance == Decimal("-500.00")
+        assert neg_settlement.reconciliation_status == "SETTLEMENT_MISMATCH"
+
+        with pytest.raises(ValidationError):
+            TradeRecord(
+                trade_id="TRD-QTY-0",
+                message_type="MT541",
+                currency="USD",
+                quantity="0",
+                unit_price="25.00",
+            )
+
+        assert compute_gross_settlement(Decimal("0"), Decimal("25.00"), Decimal("0.00")) == Decimal("0.00")
+        assert convert_fx_exact(Decimal("0.00"), Decimal("1.25")) == Decimal("0.00")
+        with pytest.raises(ValueError, match="fx_rate"):
+            convert_fx_exact(Decimal("100.00"), Decimal("-1.00"))
 
     def test_trade_record_rejects_float_and_extra_fields(self) -> None:
         with pytest.raises(ValidationError):
@@ -610,6 +720,79 @@ roles:
         chain_ok, reason = logger.verify_integrity()
         assert chain_ok is True
         assert reason is None
+
+
+class TestTelemetryPricingTraceability:
+    def test_preserves_distinct_input_and_output_rates_and_cost_sum(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(llm_client, "_LAST_CALL_BY_MODEL", {})
+        monkeypatch.setattr(llm_client.time, "sleep", lambda _: None)
+
+        cfg_file = tmp_path / "model_routing.yaml"
+        cfg_file.write_text(
+            """
+guardrails:
+  max_retries_per_model: 0
+  retry_backoff_seconds: 0.0
+pricing_usd_per_1m_tokens:
+  gemini-3.5-flash-lite:
+    input: 0.30
+    output: 2.50
+roles:
+  fast_extract:
+    primary_model: gemini-3.5-flash-lite
+    fallbacks: []
+""",
+            encoding="utf-8",
+        )
+
+        resp = SimpleNamespace(
+            text="ok",
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=100_000,
+                candidates_token_count=40_000,
+            ),
+        )
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = resp
+
+        ledger = SqliteLedger(":memory:")
+        logger = AuditLogger(ledger)
+
+        _, telemetry, _ = logger.call_gemini_and_log(
+            prompt="Check rates",
+            role="fast_extract",
+            config_path=str(cfg_file),
+            client=mock_client,
+            created_at_utc="2026-12-22T01:53:00+00:00",
+        )
+
+        expected_input_cost = Decimal("0.030000")
+        expected_output_cost = Decimal("0.100000")
+        expected_total = (expected_input_cost + expected_output_cost).quantize(
+            Decimal("0.000001"), rounding=ROUND_HALF_UP
+        )
+
+        assert telemetry.input_cost_per_1m_usd == Decimal("0.30")
+        assert telemetry.output_cost_per_1m_usd == Decimal("2.50")
+        assert telemetry.input_cost_per_1m_usd != telemetry.output_cost_per_1m_usd
+        assert telemetry.estimated_cost_usd == expected_total
+
+        row = ledger.conn.execute(
+            "SELECT payload_json FROM audit_ledger ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        payload = json.loads(row["payload_json"])
+
+        assert Decimal(payload["telemetry"]["input_cost_per_1m_usd"]) == Decimal("0.30")
+        assert Decimal(payload["telemetry"]["output_cost_per_1m_usd"]) == Decimal("2.50")
+        assert payload["extra"]["input_cost_usd"] == str(expected_input_cost)
+        assert payload["extra"]["output_cost_usd"] == str(expected_output_cost)
+        assert (
+            Decimal(payload["extra"]["input_cost_usd"])
+            + Decimal(payload["extra"]["output_cost_usd"])
+            == Decimal(payload["telemetry"]["estimated_cost_usd"])
+        )
 
 
 class TestBulkSyntheticTrades:

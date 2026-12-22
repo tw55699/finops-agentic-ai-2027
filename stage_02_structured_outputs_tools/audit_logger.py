@@ -1,15 +1,64 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import json
+from pathlib import Path
 from typing import Any
+
+import yaml
 
 from shared import llm_client
 
 from .decimal_calculator import parse_exact_decimal
 from .schemas import LlmTelemetry, TradeRecord
 from .sqlite_ledger import SqliteLedger
+
+_COST_SCALE = Decimal("0.000001")
+_MILLION = Decimal("1000000")
+
+
+def _coerce_yaml_rate(value: object, *, field_name: str) -> Decimal:
+    """Parse YAML pricing rates into Decimal, stringifying YAML floats at the boundary."""
+    if isinstance(value, bool):
+        raise ValueError(f"{field_name} cannot be a boolean")
+    if isinstance(value, float):
+        return parse_exact_decimal(str(value), field_name=field_name)
+    return parse_exact_decimal(value, field_name=field_name)
+
+
+def _load_model_pricing_rates(
+    config_path: str | Path,
+    model_name: str,
+) -> tuple[Decimal, Decimal] | None:
+    """Load exact (input_per_1m, output_per_1m) rates for model_name from YAML."""
+    path = Path(config_path)
+    if not path.exists():
+        return None
+
+    try:
+        raw_cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return None
+
+    pricing_map = raw_cfg.get("pricing_usd_per_1m_tokens")
+    if not isinstance(pricing_map, dict):
+        return None
+
+    model_pricing = pricing_map.get(model_name)
+    if not isinstance(model_pricing, dict):
+        return None
+
+    if "input" not in model_pricing or "output" not in model_pricing:
+        return None
+
+    input_rate = _coerce_yaml_rate(
+        model_pricing["input"], field_name="input_cost_per_1m_usd"
+    )
+    output_rate = _coerce_yaml_rate(
+        model_pricing["output"], field_name="output_cost_per_1m_usd"
+    )
+    return input_rate, output_rate
 
 
 class AuditLogger:
@@ -74,20 +123,28 @@ class AuditLogger:
             client=client,
         )
 
-        # Back-calculate per-1M rates from estimated_cost_usd so LlmTelemetry stays exact.
         prompt_tokens = int(raw_telemetry["prompt_tokens"])
         output_tokens = int(raw_telemetry["output_tokens"])
         total_tokens = prompt_tokens + output_tokens
-        estimated_cost = parse_exact_decimal(
-            raw_telemetry["estimated_cost_usd"], field_name="estimated_cost_usd"
-        )
+        model_used = str(raw_telemetry["model_used"])
 
-        if total_tokens > 0 and estimated_cost > Decimal("0"):
-            effective_rate_per_1m: Decimal = (
-                estimated_cost * Decimal("1000000")
-            ) / Decimal(total_tokens)
+        configured_rates = _load_model_pricing_rates(config_path, model_used)
+        if configured_rates is not None:
+            input_rate_per_1m, output_rate_per_1m = configured_rates
+            pricing_source = "config_pricing_usd_per_1m_tokens"
         else:
-            effective_rate_per_1m = Decimal("0")
+            # Fallback only when YAML pricing for model_used is absent.
+            estimated_cost = parse_exact_decimal(
+                raw_telemetry["estimated_cost_usd"], field_name="estimated_cost_usd"
+            )
+            fallback_rate = (
+                (estimated_cost * _MILLION) / Decimal(total_tokens)
+                if total_tokens > 0 and estimated_cost > Decimal("0")
+                else Decimal("0")
+            )
+            input_rate_per_1m = fallback_rate
+            output_rate_per_1m = fallback_rate
+            pricing_source = "blended_fallback"
 
         raw_latency = raw_telemetry["latency_ms"]
         latency_input = (
@@ -96,18 +153,30 @@ class AuditLogger:
 
         telemetry = LlmTelemetry(
             provider="gemini",
-            model=str(raw_telemetry["model_used"]),
+            model=model_used,
             prompt_tokens=prompt_tokens,
             completion_tokens=output_tokens,
-            input_cost_per_1m_usd=effective_rate_per_1m,
-            output_cost_per_1m_usd=effective_rate_per_1m,
+            input_cost_per_1m_usd=input_rate_per_1m,
+            output_cost_per_1m_usd=output_rate_per_1m,
             latency_ms=parse_exact_decimal(
                 latency_input, field_name="latency_ms"
             ),
         )
 
+        input_cost_usd = (
+            (Decimal(prompt_tokens) * input_rate_per_1m) / _MILLION
+        ).quantize(_COST_SCALE, rounding=ROUND_HALF_UP)
+        output_cost_usd = (
+            (Decimal(output_tokens) * output_rate_per_1m) / _MILLION
+        ).quantize(_COST_SCALE, rounding=ROUND_HALF_UP)
+
         merged_extra: dict[str, object] = {
             "role_requested": str(raw_telemetry["role_requested"]),
+            "pricing_source": pricing_source,
+            "input_cost_per_1m_usd": str(input_rate_per_1m),
+            "output_cost_per_1m_usd": str(output_rate_per_1m),
+            "input_cost_usd": str(input_cost_usd),
+            "output_cost_usd": str(output_cost_usd),
             "raw_estimated_cost_usd": str(raw_telemetry["estimated_cost_usd"]),
         }
         if extra is not None:

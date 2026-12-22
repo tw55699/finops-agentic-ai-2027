@@ -126,6 +126,11 @@ class TradeRecord(BaseModel):
     unit_price: Decimal
     fee_amount: Decimal = Field(default=Decimal("0.00"))
     settlement_amount: Decimal | None = Field(default=None)
+    expected_settlement_amount: Decimal | None = Field(default=None)
+    settlement_variance: Decimal | None = Field(default=None)
+    reconciliation_status: Literal[
+        "COMPUTED", "MATCHED", "SETTLEMENT_MISMATCH"
+    ] = "COMPUTED"
     idempotency_key: str | None = Field(default=None)
 
     @field_validator("currency")
@@ -154,7 +159,13 @@ class TradeRecord(BaseModel):
         return cleaned
 
     @field_validator(
-        "quantity", "unit_price", "fee_amount", "settlement_amount", mode="before"
+        "quantity",
+        "unit_price",
+        "fee_amount",
+        "settlement_amount",
+        "expected_settlement_amount",
+        "settlement_variance",
+        mode="before",
     )
     @classmethod
     def validate_decimals_before(cls, v: object, info) -> object:
@@ -181,8 +192,18 @@ class TradeRecord(BaseModel):
         expected_net = compute_gross_settlement(
             self.quantity, self.unit_price, self.fee_amount
         )
+        self.expected_settlement_amount = expected_net
+
         if self.settlement_amount is None:
             self.settlement_amount = expected_net
+            self.settlement_variance = Decimal("0.00")
+            self.reconciliation_status = "COMPUTED"
+        elif self.settlement_amount == expected_net:
+            self.settlement_variance = Decimal("0.00")
+            self.reconciliation_status = "MATCHED"
+        else:
+            self.settlement_variance = self.settlement_amount - expected_net
+            self.reconciliation_status = "SETTLEMENT_MISMATCH"
 
         if not self.idempotency_key:
             canonical = {
@@ -192,6 +213,8 @@ class TradeRecord(BaseModel):
                 "sender_reference": self.sender_reference or self.trade_id,
                 "quantity": str(self.quantity),
                 "settlement_amount": str(self.settlement_amount),
+                "expected_settlement_amount": str(self.expected_settlement_amount),
+                "reconciliation_status": self.reconciliation_status,
                 "fee_amount": str(self.fee_amount),
             }
             digest = hashlib.sha256(

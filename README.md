@@ -124,7 +124,7 @@ python -m stage_01_llms_and_tokens.benchmark_models --providers ollama gemini --
 
 ## Documentation
 
-* [`docs/S00_6_Stage_Master_Plan.md`](http://docs/S00_6_Stage_Master_Plan.md) — Full 6-stage architecture, operational crisis narrative, and capability gates.  
-* [`docs/S00_Setup_and_Configuration_Guide.md`](http://docs/S00_Setup_and_Configuration_Guide.md) — Environment setup, PowerShell verification, troubleshooting, and workflow guide.  
-* [`docs/S01_LLMs_and_Tokens.md`](http://docs/S01_LLMs_and_Tokens.md) — Stage 1 empirical benchmark report, failure analysis, and Stage 2 handoff.  
-* [`docs/S02_Structured_Outputs_and_Tools.md`](http://docs/S02_Structured_Outputs_and_Tools.md) — Stage 2 deterministic schemas, SQLite ledger implementation, SHA-256 audit log, and Stage 3 handoff.
+* [`docs/S00_6_Stage_Master_Plan.md`](docs/S00_6_Stage_Master_Plan.md) — Full 6-stage architecture, operational crisis narrative, and capability gates.  
+* [`docs/S00_Setup_and_Configuration_Guide.md`](docs/S00_Setup_and_Configuration_Guide.md) — Environment setup, PowerShell verification, troubleshooting, and workflow guide.  
+* [`docs/S01_LLMs_and_Tokens.md`](docs/S01_LLMs_and_Tokens.md) — Stage 1 empirical benchmark report, failure analysis, and Stage 2 handoff.  
+* [`docs/S02_Structured_Outputs_and_Tools.md`](docs/S02_Structured_Outputs_and_Tools.md) — Stage 2 deterministic schemas, SQLite ledger implementation, SHA-256 audit log, and Stage 3 handoff.
