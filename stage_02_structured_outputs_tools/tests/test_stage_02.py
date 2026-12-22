@@ -260,16 +260,6 @@ class TestSchemas:
             settlement_amount=matched.settlement_amount,  # type: ignore[arg-type]
             fee_amount=matched.fee_amount,
         )
-        mismatched_key = compute_trade_idempotency_key(
-            message_type=matched.message_type,
-            currency=matched.currency,
-            isin=matched.isin,
-            sender_reference=matched.sender_reference or matched.trade_id,
-            quantity=matched.quantity,
-            unit_price=matched.unit_price,
-            settlement_amount=matched.settlement_amount,  # type: ignore[arg-type]
-            fee_amount=matched.fee_amount,
-        )
 
         # Also check that a separately constructed mismatch view with no precomputed key
         # derives the same key via compute_trade_idempotency_key.
@@ -295,7 +285,21 @@ class TestSchemas:
 
         assert matched.reconciliation_status == "MATCHED"
         assert mismatched_view.reconciliation_status == "SETTLEMENT_MISMATCH"
-        assert matched.idempotency_key == matched_key == mismatched_key == view_key
+        assert matched.idempotency_key == matched_key == view_key
+
+    def test_idempotency_key_changes_when_unit_price_changes(self) -> None:
+        base_kwargs = {
+            "trade_id": "TRD-IDEM-01",
+            "message_type": "MT541",
+            "currency": "USD",
+            "quantity": "50",
+            "fee_amount": "2.50",
+            "settlement_amount": "1002.25",
+        }
+        original = TradeRecord(**base_kwargs, unit_price="19.995")
+        repriced = TradeRecord(**base_kwargs, unit_price="20.000")
+
+        assert original.idempotency_key != repriced.idempotency_key
 
     def test_idempotency_key_changes_when_source_settlement_changes(self) -> None:
         base_kwargs = {
