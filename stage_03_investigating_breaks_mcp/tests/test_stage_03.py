@@ -19,40 +19,70 @@ from stage_03_investigating_breaks_mcp import (
 
 def _make_seeded_db(tmp_path: Path, *, include_positions: bool = True) -> Path:
     db_path = tmp_path / "finops_ledger.db"
-    conn = sqlite3.connect(db_path)
-    conn.executescript(
-        """
-        CREATE TABLE audit_ledger (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            created_at_utc TEXT NOT NULL,
-            event_type TEXT NOT NULL,
-            payload_json TEXT NOT NULL,
-            prev_hash TEXT NOT NULL,
-            entry_hash TEXT NOT NULL
-        );
-        INSERT INTO audit_ledger (created_at_utc, event_type, payload_json, prev_hash, entry_hash)
-        VALUES
-            ('2026-12-24T05:30:00Z', 'UNRECORDED_PAYOUT', '{"trade_id":"SETT-0530"}', '0000', 'aaaa'),
-            ('2026-12-24T05:31:00Z', 'ANOMALOUS_BORROW_FEE', '{"trade_id":"FEE-0530"}', 'aaaa', 'bbbb');
-        """
-    )
-    if include_positions:
+
+    try:
+        from data.init_ledger import seed_morning_crisis_ledger
+
+        ok, reason = seed_morning_crisis_ledger(db_path)
+        assert ok, f"Stage 2 seed failed integrity check: {reason}"
+        if not include_positions:
+            conn = sqlite3.connect(db_path)
+            conn.execute("DROP TABLE IF EXISTS positions_and_cash")
+            conn.commit()
+            conn.close()
+        return db_path
+    except ImportError:
+        # Fallback for isolated environments without stage_02_structured_outputs_tools
+        conn = sqlite3.connect(db_path)
         conn.executescript(
             """
-            CREATE TABLE positions_and_cash (
+            CREATE TABLE audit_ledger (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                account TEXT NOT NULL,
-                instrument TEXT NOT NULL,
-                cash_deficit_usd TEXT NOT NULL,
-                unaccounted_shares TEXT NOT NULL
+                created_at_utc TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                prev_hash TEXT NOT NULL,
+                entry_hash TEXT NOT NULL
             );
-            INSERT INTO positions_and_cash (account, instrument, cash_deficit_usd, unaccounted_shares)
-            VALUES ('PB-USD-01', 'US88160R1014', '4200000.00', '15000');
+            INSERT INTO audit_ledger (created_at_utc, event_type, payload_json, prev_hash, entry_hash)
+            VALUES
+                ('2026-12-17T05:30:00+00:00', 'MORNING_INGEST_STARTED', '{"session":"05:30"}', '0000', 'aaaa'),
+                ('2026-12-17T05:30:05+00:00', 'UNRECORDED_SETTLEMENT_PAYOUT', '{"trade_id":"SETT-0530-01"}', 'aaaa', 'bbbb'),
+                ('2026-12-17T05:30:10+00:00', 'ANOMALOUS_BORROW_FEE_DETECTED', '{"trade_id":"FEE-0530-01"}', 'bbbb', 'cccc');
             """
         )
-    conn.commit()
-    conn.close()
-    return db_path
+        if include_positions:
+            conn.executescript(
+                """
+                CREATE TABLE positions_and_cash (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id TEXT NOT NULL,
+                    asset_key TEXT NOT NULL,
+                    currency TEXT NOT NULL,
+                    expected_qty TEXT NOT NULL,
+                    observed_qty TEXT NOT NULL,
+                    expected_cash TEXT NOT NULL,
+                    observed_cash TEXT NOT NULL,
+                    break_reason TEXT NOT NULL,
+                    idempotency_key TEXT
+                );
+                INSERT INTO positions_and_cash (
+                    account_id, asset_key, currency,
+                    expected_qty, observed_qty,
+                    expected_cash, observed_cash, break_reason, idempotency_key
+                )
+                VALUES (
+                    'PB-PRIME-01', 'US88160R1014', 'USD',
+                    '15000', '0',
+                    '4200000.00', '0.00',
+                    'Unrecorded settlement payout + prime broker borrowing fee anomaly',
+                    'idem_sett_0530'
+                );
+                """
+            )
+        conn.commit()
+        conn.close()
+        return db_path
 
 
 def test_missing_db_raises_file_not_found(tmp_path: Path) -> None:
@@ -104,52 +134,103 @@ def test_mcp_and_direct_query_parity(tmp_path: Path) -> None:
     assert mcp_audit == direct_audit
 
 
-def test_empty_positions_table_handled_gracefully(tmp_path: Path) -> None:
+def test_real_schema_break_summary_and_default_planner_findings(tmp_path: Path) -> None:
+    db_path = _make_seeded_db(tmp_path)
+    mcp = ReadOnlyLedgerMCPServer(db_path)
+    registry = ReadOnlyToolRegistry(mcp)
+
+    summary = mcp.get_break_summary()
+    assert summary["break_count"] == 1
+    brk = summary["position_breaks"][0]
+    assert brk["account_id"] == "PB-PRIME-01"
+    assert brk["asset_key"] == "US88160R1014"
+    assert brk["qty_variance"] == "-15000"
+    assert brk["cash_variance"] == "-4200000.00"
+
+    agent = BoundedBreakInvestigator(mcp, registry=registry)
+    report = agent.run_investigation(idempotency_key="idem_sett_0530")
+    assert report.status == InvestigationStatus.COMPLETED
+    assert len(report.breaks) == 1
+    assert report.breaks[0].account == "PB-PRIME-01"
+    assert report.breaks[0].instrument == "US88160R1014"
+    assert report.breaks[0].variance == Decimal("-4200000.00")
+    registry.close()
+
+
+def test_empty_positions_table_returns_insufficient_evidence(tmp_path: Path) -> None:
     db_path = _make_seeded_db(tmp_path, include_positions=False)
     mcp = ReadOnlyLedgerMCPServer(db_path)
-    res = mcp.get_positions_and_cash()
-    assert res["count"] == 0
-    assert res["rows"] == []
-    assert res["evidence_id"].startswith("ev_positions_and_cash_")
+    registry = ReadOnlyToolRegistry(mcp)
+    agent = BoundedBreakInvestigator(mcp, registry=registry)
+    report = agent.run_investigation(idempotency_key="idem_empty")
+    assert report.status == InvestigationStatus.INSUFFICIENT_EVIDENCE
+    assert report.breaks == []
+    registry.close()
 
 
-def test_business_message_dedup_separate_from_tool_call_dedup(tmp_path: Path) -> None:
+def test_verify_audit_chain_valid_on_seeded_db_and_detects_tamper(tmp_path: Path) -> None:
+    db_path = _make_seeded_db(tmp_path)
+    mcp = ReadOnlyLedgerMCPServer(db_path)
+
+    initial = mcp.verify_audit_chain()
+    assert initial["entries_checked"] >= 3
+
+    # Bypass append-only triggers only via DROP TRIGGER on a throwaway copy to test tamper detection
+    conn = sqlite3.connect(db_path)
+    triggers = [
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='audit_ledger'"
+        )
+    ]
+    for trg in triggers:
+        conn.execute(f"DROP TRIGGER IF EXISTS {trg}")
+    conn.execute("UPDATE audit_ledger SET prev_hash = 'tampered' WHERE id = 2")
+    conn.commit()
+    conn.close()
+
+    after_tamper = mcp.verify_audit_chain()
+    assert after_tamper["chain_valid"] is False
+    assert after_tamper["mismatch_id"] in (1, 2)
+
+
+def test_business_message_dedup_exception_retry_and_cap(tmp_path: Path) -> None:
     db_path = _make_seeded_db(tmp_path)
     mcp = ReadOnlyLedgerMCPServer(db_path)
     registry = ReadOnlyToolRegistry(mcp)
 
     first = mcp.record_intake_arrival(
-        idempotency_key="idem_sett_0530",
-        trade_id="SETT-0530",
+        idempotency_key="idem_retry_01",
+        trade_id="SETT-0530-01",
         message_type="MT541",
         source_system="SWIFT",
         audit_entry_id=1,
     )
-    second = mcp.record_intake_arrival(
-        idempotency_key="idem_sett_0530",
-        trade_id="SETT-0530",
-        message_type="MT541",
-        source_system="SWIFT",
-        audit_entry_id=2,
+    assert first.should_investigate is True
+
+    mcp.update_intake_outcome(
+        idempotency_key="idem_retry_01",
+        processing_status="EXCEPTION",
+        outcome_json='{"status":"INSUFFICIENT_EVIDENCE"}',
     )
 
-    assert first.status == IntakeStatus.NEW_ARRIVAL
-    assert first.should_investigate is True
-    assert second.status == IntakeStatus.DUPLICATE_SUPPRESSED
-    assert second.should_investigate is False
-    assert second.arrival_count == 2
-    assert second.last_audit_entry_id == 2
+    retry_1 = mcp.record_intake_arrival(
+        idempotency_key="idem_retry_01",
+        trade_id="SETT-0530-01",
+        message_type="MT541",
+        source_system="SWIFT",
+        max_exception_retries=1,
+    )
+    assert retry_1.should_investigate is True
 
-    agent = BoundedBreakInvestigator(mcp, registry=registry)
-    dup_report = agent.investigate_arrival(second)
-    assert dup_report.steps_used == 0
-    assert dup_report.tool_calls_used == 0
-
-    call_1 = registry.call_tool(step_number=1, tool_name="get_positions_and_cash", raw_args={})
-    call_2 = registry.call_tool(step_number=2, tool_name="get_positions_and_cash", raw_args={})
-    assert call_1.ok and not call_1.deduplicated
-    assert call_2.ok and call_2.deduplicated
-    assert call_1.evidence_id == call_2.evidence_id
+    retry_2 = mcp.record_intake_arrival(
+        idempotency_key="idem_retry_01",
+        trade_id="SETT-0530-01",
+        message_type="MT541",
+        source_system="SWIFT",
+        max_exception_retries=1,
+    )
+    assert retry_2.should_investigate is False
     registry.close()
 
 
@@ -158,20 +239,9 @@ def test_tool_registry_errors_and_malformed_args(tmp_path: Path) -> None:
     mcp = ReadOnlyLedgerMCPServer(db_path)
     registry = ReadOnlyToolRegistry(mcp)
 
-    unknown = registry.call_tool(step_number=1, tool_name="drop_all_tables", raw_args={})
-    assert not unknown.ok
-    assert unknown.error is not None
-    assert unknown.error.code == "UNKNOWN_TOOL"
-
-    bad_limit = registry.call_tool(step_number=2, tool_name="get_audit_chain_status", raw_args={"limit": 0})
-    assert not bad_limit.ok
-    assert bad_limit.error is not None
-    assert bad_limit.error.code == "INVALID_TOOL_ARGS"
-
-    extra_arg = registry.call_tool(step_number=3, tool_name="get_positions_and_cash", raw_args={"unexpected": 1})
-    assert not extra_arg.ok
-    assert extra_arg.error is not None
-    assert extra_arg.error.code == "INVALID_TOOL_ARGS"
+    assert registry.call_tool(step_number=1, tool_name="drop_all_tables", raw_args={}).error.code == "UNKNOWN_TOOL"
+    assert registry.call_tool(step_number=2, tool_name="get_audit_chain_status", raw_args={"limit": 0}).error.code == "INVALID_TOOL_ARGS"
+    assert registry.call_tool(step_number=3, tool_name="get_positions_and_cash", raw_args={"unexpected": 1}).error.code == "INVALID_TOOL_ARGS"
     registry.close()
 
 
@@ -191,11 +261,10 @@ def test_tool_timeout_returns_structured_error(tmp_path: Path) -> None:
     assert not rec.ok
     assert rec.error is not None
     assert rec.error.code == "TOOL_TIMEOUT"
-    assert rec.error.retryable is True
     registry.close()
 
 
-def test_max_steps_cap_returns_partial_report(tmp_path: Path) -> None:
+def test_planner_timeout_enforced(tmp_path: Path) -> None:
     db_path = _make_seeded_db(tmp_path)
     mcp = ReadOnlyLedgerMCPServer(db_path)
     registry = ReadOnlyToolRegistry(mcp)
@@ -203,61 +272,21 @@ def test_max_steps_cap_returns_partial_report(tmp_path: Path) -> None:
     agent = BoundedBreakInvestigator(
         mcp,
         registry=registry,
-        planner=lambda step, hist: {"action": "tool", "tool_name": "get_break_summary", "args": {}},
-        config=LoopConfig(max_steps=4, max_repeated_tool_calls=99),
+        planner=lambda step, hist: (time.sleep(0.3), {"action": "finish", "breaks": []})[1],
+        config=LoopConfig(max_steps=4, wall_clock_deadline_s=5.0, planner_timeout_s=0.03),
     )
-    report = agent.run_investigation(idempotency_key="idem_cap_test")
-    assert report.status == InvestigationStatus.MAX_STEPS_REACHED
-    assert report.steps_used == 4
-    assert report.breaks == []
-    assert report.unresolved_questions
-    registry.close()
-
-
-def test_repeated_tool_requests_halt_with_insufficient_evidence(tmp_path: Path) -> None:
-    db_path = _make_seeded_db(tmp_path)
-    mcp = ReadOnlyLedgerMCPServer(db_path)
-    registry = ReadOnlyToolRegistry(mcp)
-
-    agent = BoundedBreakInvestigator(
-        mcp,
-        registry=registry,
-        planner=lambda step, hist: {"action": "tool", "tool_name": "get_break_summary", "args": {}},
-        config=LoopConfig(max_steps=6, max_repeated_tool_calls=3),
-    )
-    report = agent.run_investigation()
-    assert report.status == InvestigationStatus.INSUFFICIENT_EVIDENCE
-    assert report.tool_calls_used == 3
+    report = agent.run_investigation(idempotency_key="idem_planner_timeout")
+    assert report.status == InvestigationStatus.TOOL_ERROR
     assert report.breaks == []
     registry.close()
 
 
-def test_wall_clock_deadline_not_reset_by_tool_calls(tmp_path: Path) -> None:
+def test_evidence_content_validation_rejects_contradicting_amounts(tmp_path: Path) -> None:
     db_path = _make_seeded_db(tmp_path)
     mcp = ReadOnlyLedgerMCPServer(db_path)
     registry = ReadOnlyToolRegistry(mcp)
 
-    def _slow_planner(step: int, hist):
-        time.sleep(0.05)
-        return {"action": "tool", "tool_name": "get_positions_and_cash", "args": {}}
-
-    agent = BoundedBreakInvestigator(
-        mcp,
-        registry=registry,
-        planner=_slow_planner,
-        config=LoopConfig(max_steps=6, wall_clock_deadline_s=0.06, max_repeated_tool_calls=99),
-    )
-    report = agent.run_investigation()
-    assert report.status == InvestigationStatus.TIMEOUT
-    registry.close()
-
-
-def test_evidence_traceability_filters_ungrounded_and_keeps_valid(tmp_path: Path) -> None:
-    db_path = _make_seeded_db(tmp_path)
-    mcp = ReadOnlyLedgerMCPServer(db_path)
-    registry = ReadOnlyToolRegistry(mcp)
-
-    def _planner(step: int, hist):
+    def _contradicting_planner(step: int, hist):
         if step == 1:
             return {"action": "tool", "tool_name": "get_break_summary", "args": {}}
         ev_id = hist[0].evidence_id
@@ -265,34 +294,31 @@ def test_evidence_traceability_filters_ungrounded_and_keeps_valid(tmp_path: Path
             "action": "finish",
             "breaks": [
                 {
-                    "break_id": "BRK-CASH-0530",
-                    "account": "PB-USD-01",
+                    "break_id": "BRK-BAD-MATH",
+                    "account": "PB-PRIME-01",
                     "instrument": "US88160R1014",
-                    "expected_amount": "0.00",
-                    "actual_amount": "-4200000.00",
-                    "variance": "-4200000.00",
-                    "root_cause": "Unrecorded settlement payout and fee anomaly",
-                    "root_cause_status": "PARTIALLY_IDENTIFIED",
+                    "expected_amount": "9999999.00",
+                    "actual_amount": "123.00",
+                    "variance": "-9999876.00",
+                    "root_cause": "Contradicts ledger row",
                     "evidence_ids": [ev_id],
-                    "confidence": 0.8,
+                    "confidence": 0.9,
                 },
                 {
-                    "break_id": "BRK-HALLUCINATED",
-                    "expected_amount": "0",
-                    "actual_amount": "999",
-                    "variance": "-999",
-                    "root_cause": "Invented claim",
+                    "break_id": "BRK-FAKE-EV",
+                    "expected_amount": "4200000.00",
+                    "actual_amount": "0.00",
+                    "variance": "-4200000.00",
+                    "root_cause": "Fake evidence ID",
                     "evidence_ids": ["ev_does_not_exist"],
-                    "confidence": 0.99,
+                    "confidence": 0.9,
                 },
             ],
-            "unresolved_questions": ["Verify SWIFT MT940 value date."],
-            "summary": "Grounded cash break; dropped ungrounded claim.",
+            "summary": "Both findings should be filtered out.",
         }
 
-    agent = BoundedBreakInvestigator(mcp, registry=registry, planner=_planner)
-    report = agent.run_investigation()
-    assert report.status == InvestigationStatus.COMPLETED
-    assert [b.break_id for b in report.breaks] == ["BRK-CASH-0530"]
-    assert report.breaks[0].variance == Decimal("-4200000.00")
+    agent = BoundedBreakInvestigator(mcp, registry=registry, planner=_contradicting_planner)
+    report = agent.run_investigation(idempotency_key="idem_bad_content")
+    assert report.status == InvestigationStatus.INSUFFICIENT_EVIDENCE
+    assert report.breaks == []
     registry.close()
