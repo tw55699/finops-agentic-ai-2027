@@ -31,16 +31,17 @@ class LoopConfig:
 
 
 def _safe_decimal(val: Any) -> Decimal | None:
-    if val is None:
+    if val is None or val == "" or isinstance(val, bool):
         return None
     try:
-        return Decimal(str(val))
+        dec = Decimal(str(val))
     except (InvalidOperation, ValueError):
         return None
+    return dec if dec.is_finite() else None
 
 
 class BoundedBreakInvestigator:
-    """Bounded ReAct-style break investigator backed by read-only MCP tools."""
+    """Bounded deterministic/ReAct-style break investigator backed by read-only MCP tools."""
 
     def __init__(
         self,
@@ -73,30 +74,55 @@ class BoundedBreakInvestigator:
         breaks: list[dict[str, Any]] = []
         if summary_record and summary_record.evidence_id:
             raw_breaks = summary_record.result_summary.get("position_breaks") or []
-            for idx, b in enumerate(raw_breaks, start=1):
-                expected_cash = Decimal(str(b.get("expected_cash", "0")))
-                observed_cash = Decimal(str(b.get("observed_cash", "0")))
-                expected_qty = Decimal(str(b.get("expected_qty", "0")))
-                observed_qty = Decimal(str(b.get("observed_qty", "0")))
-                breaks.append(
-                    {
-                        "break_id": f"BRK-{idx:03d}",
-                        "account": b.get("account_id") or b.get("account"),
-                        "instrument": b.get("asset_key") or b.get("instrument"),
-                        "expected_amount": str(expected_cash),
-                        "actual_amount": str(observed_cash),
-                        "variance": str(observed_cash - expected_cash),
-                        "root_cause": b.get("break_reason") or "Ledger variance detected",
-                        "root_cause_status": RootCauseStatus.PARTIALLY_IDENTIFIED.value,
-                        "evidence_ids": [summary_record.evidence_id],
-                        "supporting_results": {
-                            "expected_qty": str(expected_qty),
-                            "observed_qty": str(observed_qty),
-                            "qty_variance": str(observed_qty - expected_qty),
-                        },
-                        "confidence": 0.75,
-                    }
-                )
+            finding_idx = 0
+            for b in raw_breaks:
+                account = b.get("account_id") or b.get("account")
+                instrument = b.get("asset_key") or b.get("instrument")
+                reason = b.get("break_reason") or "Ledger variance detected"
+
+                expected_cash = _safe_decimal(b.get("expected_cash"))
+                observed_cash = _safe_decimal(b.get("observed_cash"))
+                if expected_cash is not None and observed_cash is not None:
+                    cash_var = observed_cash - expected_cash
+                    if cash_var != Decimal("0"):
+                        finding_idx += 1
+                        breaks.append(
+                            {
+                                "break_id": f"BRK-CASH-{finding_idx:03d}",
+                                "account": account,
+                                "instrument": instrument,
+                                "expected_amount": str(expected_cash),
+                                "actual_amount": str(observed_cash),
+                                "variance": str(cash_var),
+                                "root_cause": f"Cash break: {reason}",
+                                "root_cause_status": RootCauseStatus.PARTIALLY_IDENTIFIED.value,
+                                "evidence_ids": [summary_record.evidence_id],
+                                "supporting_results": {"break_type": "cash"},
+                                "confidence": 0.75,
+                            }
+                        )
+
+                expected_qty = _safe_decimal(b.get("expected_qty"))
+                observed_qty = _safe_decimal(b.get("observed_qty"))
+                if expected_qty is not None and observed_qty is not None:
+                    qty_var = observed_qty - expected_qty
+                    if qty_var != Decimal("0"):
+                        finding_idx += 1
+                        breaks.append(
+                            {
+                                "break_id": f"BRK-QTY-{finding_idx:03d}",
+                                "account": account,
+                                "instrument": instrument,
+                                "expected_amount": str(expected_qty),
+                                "actual_amount": str(observed_qty),
+                                "variance": str(qty_var),
+                                "root_cause": f"Position/share break: {reason}",
+                                "root_cause_status": RootCauseStatus.PARTIALLY_IDENTIFIED.value,
+                                "evidence_ids": [summary_record.evidence_id],
+                                "supporting_results": {"break_type": "quantity"},
+                                "confidence": 0.75,
+                            }
+                        )
 
         return {
             "action": "finish",
@@ -160,13 +186,15 @@ class BoundedBreakInvestigator:
 
             steps_used += 1
             planner_budget = min(self.config.planner_timeout_s, remaining)
+            pool = ThreadPoolExecutor(max_workers=1)
             try:
-                # Note: Python threads cannot be forcibly killed; a hung planner exits
-                # the loop cleanly on timeout, but callers should still bound client I/O.
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    future = pool.submit(self.planner, steps_used, history)
-                    decision = future.result(timeout=planner_budget)
+                # Python threads cannot be forcibly terminated; shutdown(wait=False)
+                # prevents hanging on a stuck planner thread. Use an isolated
+                # subprocess or client with hard I/O timeouts for untrusted planners.
+                future = pool.submit(self.planner, steps_used, history)
+                decision = future.result(timeout=planner_budget)
             except FuturesTimeoutError:
+                pool.shutdown(wait=False, cancel_futures=True)
                 timed_out_status = (
                     InvestigationStatus.TIMEOUT
                     if (deadline - time.monotonic()) <= 0
@@ -181,6 +209,8 @@ class BoundedBreakInvestigator:
                     start=start,
                     summary="Planner call timed out before returning a decision.",
                 )
+            else:
+                pool.shutdown(wait=True)
 
             action = decision.get("action")
 
@@ -285,7 +315,7 @@ class BoundedBreakInvestigator:
         )
 
     @staticmethod
-    def _evidence_rows_by_id(history: list[ToolCallRecord]) -> dict[str, list[dict[str, Any]]]:
+    def _position_evidence_rows_by_id(history: list[ToolCallRecord]) -> dict[str, list[dict[str, Any]]]:
         mapping: dict[str, list[dict[str, Any]]] = {}
         for rec in history:
             if not rec.ok or not rec.evidence_id:
@@ -295,11 +325,12 @@ class BoundedBreakInvestigator:
                 rows.extend(r for r in rec.result_summary["position_breaks"] if isinstance(r, dict))
             if isinstance(rec.result_summary.get("rows"), list):
                 rows.extend(r for r in rec.result_summary["rows"] if isinstance(r, dict))
-            mapping[rec.evidence_id] = rows
+            if rows:
+                mapping[rec.evidence_id] = rows
         return mapping
 
     @classmethod
-    def _matches_cited_evidence(
+    def _matches_cited_position_evidence(
         cls,
         *,
         account: str | None,
@@ -307,12 +338,15 @@ class BoundedBreakInvestigator:
         expected_amount: Decimal,
         actual_amount: Decimal,
         variance: Decimal,
-        cited_ids: list[str],
-        evidence_rows: dict[str, list[dict[str, Any]]],
+        cited_position_ids: list[str],
+        position_evidence_rows: dict[str, list[dict[str, Any]]],
     ) -> bool:
+        if variance != (actual_amount - expected_amount):
+            return False
+
         candidate_rows: list[dict[str, Any]] = []
-        for eid in cited_ids:
-            candidate_rows.extend(evidence_rows.get(eid, []))
+        for eid in cited_position_ids:
+            candidate_rows.extend(position_evidence_rows.get(eid, []))
 
         if not candidate_rows:
             return False
@@ -327,24 +361,24 @@ class BoundedBreakInvestigator:
 
             exp_cash = _safe_decimal(row.get("expected_cash"))
             obs_cash = _safe_decimal(row.get("observed_cash"))
-            exp_qty = _safe_decimal(row.get("expected_qty"))
-            obs_qty = _safe_decimal(row.get("observed_qty"))
-
-            cash_match = (
+            if (
                 exp_cash is not None
                 and obs_cash is not None
                 and expected_amount == exp_cash
                 and actual_amount == obs_cash
                 and variance == (obs_cash - exp_cash)
-            )
-            qty_match = (
+            ):
+                return True
+
+            exp_qty = _safe_decimal(row.get("expected_qty"))
+            obs_qty = _safe_decimal(row.get("observed_qty"))
+            if (
                 exp_qty is not None
                 and obs_qty is not None
                 and expected_amount == exp_qty
                 and actual_amount == obs_qty
                 and variance == (obs_qty - exp_qty)
-            )
-            if cash_match or qty_match:
+            ):
                 return True
 
         return False
@@ -361,14 +395,16 @@ class BoundedBreakInvestigator:
         if not isinstance(raw_breaks, list):
             return []
         valid_set = set(valid_evidence_ids)
-        evidence_rows = cls._evidence_rows_by_id(history or [])
+        position_rows = cls._position_evidence_rows_by_id(history or [])
         findings: list[BreakFinding] = []
+
         for item in raw_breaks:
             if not isinstance(item, dict):
                 continue
             cited = [eid for eid in item.get("evidence_ids", []) if eid in valid_set]
             if not cited:
                 continue
+
             expected_amount = Decimal(str(item["expected_amount"]))
             actual_amount = Decimal(str(item["actual_amount"]))
             variance = Decimal(str(item["variance"]))
@@ -379,18 +415,20 @@ class BoundedBreakInvestigator:
             )
             unresolved_qs = list(item.get("unresolved_questions", []))
 
-            if strict_content_check and any(eid in evidence_rows for eid in cited):
-                supported = cls._matches_cited_evidence(
+            if strict_content_check:
+                cited_position_ids = [eid for eid in cited if eid in position_rows]
+                if not cited_position_ids:
+                    # Reject findings that lack position/break-type evidence (e.g., audit-only IDs)
+                    continue
+                if not cls._matches_cited_position_evidence(
                     account=account,
                     instrument=instrument,
                     expected_amount=expected_amount,
                     actual_amount=actual_amount,
                     variance=variance,
-                    cited_ids=cited,
-                    evidence_rows=evidence_rows,
-                )
-                if not supported:
-                    # Reject contradicting numbers instead of allowing unverified claims
+                    cited_position_ids=cited_position_ids,
+                    position_evidence_rows=position_rows,
+                ):
                     continue
 
             findings.append(

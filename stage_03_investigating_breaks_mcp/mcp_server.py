@@ -11,6 +11,7 @@ from typing import Any
 from .schemas import IntakeDecision, IntakeStatus
 
 ALLOWED_INTAKE_TRANSITIONS = {"RECEIVED", "INVESTIGATING", "COMPLETED", "EXCEPTION"}
+GENESIS_HASH = "0" * 64
 
 # SQLite authorizer codes
 _SQLITE_OK = 0
@@ -20,22 +21,33 @@ _SQLITE_SELECT = 21
 _SQLITE_FUNCTION = 31
 
 
-def _parse_decimal(value: Any) -> Decimal:
+class LedgerParseError(ValueError):
+    """Raised when a ledger numeric column contains non-numeric or malformed data."""
+
+
+def _parse_decimal(value: Any, *, field_name: str = "value") -> Decimal:
     if value is None or value == "":
-        return Decimal("0")
+        raise LedgerParseError(f"Missing numeric value for {field_name}")
+    if isinstance(value, bool):
+        raise LedgerParseError(f"Boolean is not valid for {field_name}")
     try:
-        return Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        return Decimal("0")
+        dec = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise LedgerParseError(f"Invalid decimal for {field_name}: {value!r}") from exc
+    if not dec.is_finite():
+        raise LedgerParseError(f"Non-finite decimal for {field_name}: {value!r}")
+    return dec
 
 
 class ReadOnlyLedgerMCPServer:
     """Guardrailed read-only MCP/query layer + narrow Stage 3 intake dedup store.
 
-    Note: Investigation queries use a read-only SQLite connection (`mode=ro`,
-    `PRAGMA query_only = ON`, authorizer). Intake deduplication uses a separate
-    read-write connection strictly scoped to `stage3_intake_messages`; Stage 2's
-    append-only `audit_ledger` is never modified by Stage 3.
+    - Investigation queries use a read-only SQLite connection (`mode=ro`,
+      `PRAGMA query_only = ON`, authorizer).
+    - Intake deduplication/retries use a separate read-write connection scoped to
+      `stage3_intake_messages` (tracked by `arrival_count` against
+      `max_exception_retries`, not a separate retry counter). Stage 2's
+      append-only `audit_ledger` is never modified by Stage 3 intake events.
     """
 
     def __init__(self, db_path: str | Path = "data/finops_ledger.db") -> None:
@@ -101,17 +113,19 @@ class ReadOnlyLedgerMCPServer:
 
     @staticmethod
     def _compute_entry_hash(entry: dict[str, Any]) -> str:
+        """Stage 2 SqliteLedger.compute_entry_hash-compatible canonical SHA-256."""
+        payload_json = entry.get("payload_json")
+        if not isinstance(payload_json, str):
+            payload_json = json.dumps(payload_json, sort_keys=True, separators=(",", ":"))
         canonical = json.dumps(
             {
-                "id": entry.get("id"),
                 "created_at_utc": entry.get("created_at_utc"),
                 "event_type": entry.get("event_type"),
-                "payload_json": entry.get("payload_json"),
+                "payload_json": payload_json,
                 "prev_hash": entry.get("prev_hash"),
             },
             sort_keys=True,
             separators=(",", ":"),
-            default=str,
         )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -156,23 +170,27 @@ class ReadOnlyLedgerMCPServer:
         chain_valid = True
         mismatch_id: int | None = None
         reason: str | None = None
-        expected_prev: str | None = None
+        expected_prev: str = GENESIS_HASH
 
         for row in rows:
+            entry_id = row.get("id")
             prev_hash = row.get("prev_hash")
             entry_hash = row.get("entry_hash")
-            if expected_prev is not None and prev_hash != expected_prev:
+
+            if prev_hash != expected_prev:
                 chain_valid = False
-                mismatch_id = row.get("id")
-                reason = f"prev_hash mismatch at entry id={mismatch_id}"
+                mismatch_id = entry_id
+                reason = f"prev_hash mismatch at entry id={entry_id}"
                 break
+
             recomputed = self._compute_entry_hash(row)
-            if entry_hash and len(str(entry_hash)) == 64 and entry_hash != recomputed:
+            if entry_hash != recomputed:
                 chain_valid = False
-                mismatch_id = row.get("id")
-                reason = f"entry_hash mismatch at entry id={mismatch_id}"
+                mismatch_id = entry_id
+                reason = f"entry_hash mismatch at entry id={entry_id}"
                 break
-            expected_prev = entry_hash
+
+            expected_prev = str(entry_hash or "")
 
         payload = {
             "entries_checked": len(rows),
@@ -213,37 +231,43 @@ class ReadOnlyLedgerMCPServer:
         audit_entries = audit_status["entries"]
 
         breaks: list[dict[str, Any]] = []
+        parse_errors: list[dict[str, Any]] = []
+
         for row in positions:
-            if "expected_qty" in row or "expected_cash" in row:
-                expected_qty = _parse_decimal(row.get("expected_qty"))
-                observed_qty = _parse_decimal(row.get("observed_qty"))
-                expected_cash = _parse_decimal(row.get("expected_cash"))
-                observed_cash = _parse_decimal(row.get("observed_cash"))
+            try:
+                if "expected_qty" in row or "expected_cash" in row:
+                    expected_qty = _parse_decimal(row.get("expected_qty"), field_name="expected_qty")
+                    observed_qty = _parse_decimal(row.get("observed_qty"), field_name="observed_qty")
+                    expected_cash = _parse_decimal(row.get("expected_cash"), field_name="expected_cash")
+                    observed_cash = _parse_decimal(row.get("observed_cash"), field_name="observed_cash")
 
-                qty_variance = observed_qty - expected_qty
-                cash_variance = observed_cash - expected_cash
+                    qty_variance = observed_qty - expected_qty
+                    cash_variance = observed_cash - expected_cash
 
-                if qty_variance != Decimal("0") or cash_variance != Decimal("0"):
-                    breaks.append(
-                        {
-                            **row,
-                            "account": row.get("account_id"),
-                            "instrument": row.get("asset_key"),
-                            "qty_variance": str(qty_variance),
-                            "cash_variance": str(cash_variance),
-                            "has_qty_break": qty_variance != Decimal("0"),
-                            "has_cash_break": cash_variance != Decimal("0"),
-                        }
-                    )
-            else:
-                cash_deficit = _parse_decimal(row.get("cash_deficit_usd"))
-                share_break = _parse_decimal(row.get("unaccounted_shares"))
-                if cash_deficit != Decimal("0") or share_break != Decimal("0"):
-                    breaks.append(row)
+                    if qty_variance != Decimal("0") or cash_variance != Decimal("0"):
+                        breaks.append(
+                            {
+                                **row,
+                                "account": row.get("account_id"),
+                                "instrument": row.get("asset_key"),
+                                "qty_variance": str(qty_variance),
+                                "cash_variance": str(cash_variance),
+                                "has_qty_break": qty_variance != Decimal("0"),
+                                "has_cash_break": cash_variance != Decimal("0"),
+                            }
+                        )
+                else:
+                    cash_deficit = _parse_decimal(row.get("cash_deficit_usd"), field_name="cash_deficit_usd")
+                    share_break = _parse_decimal(row.get("unaccounted_shares"), field_name="unaccounted_shares")
+                    if cash_deficit != Decimal("0") or share_break != Decimal("0"):
+                        breaks.append(row)
+            except LedgerParseError as exc:
+                parse_errors.append({"row_id": row.get("id"), "error": str(exc)})
 
         payload = {
             "position_breaks": breaks,
             "break_count": len(breaks),
+            "parse_errors": parse_errors,
             "audit_event_types": [e.get("event_type") for e in audit_entries],
             "audit_entry_count": len(audit_entries),
             "audit_chain_valid": audit_status["chain_valid"],
