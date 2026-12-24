@@ -188,9 +188,10 @@ class BoundedBreakInvestigator:
             planner_budget = min(self.config.planner_timeout_s, remaining)
             pool = ThreadPoolExecutor(max_workers=1)
             try:
-                # Python threads cannot be forcibly terminated; shutdown(wait=False)
-                # prevents hanging on a stuck planner thread. Use an isolated
-                # subprocess or client with hard I/O timeouts for untrusted planners.
+                # Limitation: Python threads cannot be forcibly killed once started.
+                # shutdown(wait=False) prevents blocking this loop, so repeated hangs
+                # can leak background threads until process exit; use a process boundary
+                # or client with enforceable network timeouts for live LLM planners.
                 future = pool.submit(self.planner, steps_used, history)
                 decision = future.result(timeout=planner_budget)
             except FuturesTimeoutError:
@@ -333,6 +334,7 @@ class BoundedBreakInvestigator:
     def _matches_cited_position_evidence(
         cls,
         *,
+        break_type: str | None,
         account: str | None,
         instrument: str | None,
         expected_amount: Decimal,
@@ -359,27 +361,49 @@ class BoundedBreakInvestigator:
             if instrument and row_inst and instrument != row_inst:
                 continue
 
-            exp_cash = _safe_decimal(row.get("expected_cash"))
-            obs_cash = _safe_decimal(row.get("observed_cash"))
-            if (
-                exp_cash is not None
-                and obs_cash is not None
-                and expected_amount == exp_cash
-                and actual_amount == obs_cash
-                and variance == (obs_cash - exp_cash)
-            ):
-                return True
-
-            exp_qty = _safe_decimal(row.get("expected_qty"))
-            obs_qty = _safe_decimal(row.get("observed_qty"))
-            if (
-                exp_qty is not None
-                and obs_qty is not None
-                and expected_amount == exp_qty
-                and actual_amount == obs_qty
-                and variance == (obs_qty - exp_qty)
-            ):
-                return True
+            if break_type == "cash":
+                exp_cash = _safe_decimal(row.get("expected_cash"))
+                obs_cash = _safe_decimal(row.get("observed_cash"))
+                if (
+                    exp_cash is not None
+                    and obs_cash is not None
+                    and expected_amount == exp_cash
+                    and actual_amount == obs_cash
+                    and variance == (obs_cash - exp_cash)
+                ):
+                    return True
+            elif break_type == "quantity":
+                exp_qty = _safe_decimal(row.get("expected_qty"))
+                obs_qty = _safe_decimal(row.get("observed_qty"))
+                if (
+                    exp_qty is not None
+                    and obs_qty is not None
+                    and expected_amount == exp_qty
+                    and actual_amount == obs_qty
+                    and variance == (obs_qty - exp_qty)
+                ):
+                    return True
+            else:
+                exp_cash = _safe_decimal(row.get("expected_cash"))
+                obs_cash = _safe_decimal(row.get("observed_cash"))
+                if (
+                    exp_cash is not None
+                    and obs_cash is not None
+                    and expected_amount == exp_cash
+                    and actual_amount == obs_cash
+                    and variance == (obs_cash - exp_cash)
+                ):
+                    return True
+                exp_qty = _safe_decimal(row.get("expected_qty"))
+                obs_qty = _safe_decimal(row.get("observed_qty"))
+                if (
+                    exp_qty is not None
+                    and obs_qty is not None
+                    and expected_amount == exp_qty
+                    and actual_amount == obs_qty
+                    and variance == (obs_qty - exp_qty)
+                ):
+                    return True
 
         return False
 
@@ -410,6 +434,8 @@ class BoundedBreakInvestigator:
             variance = Decimal(str(item["variance"]))
             account = item.get("account")
             instrument = item.get("instrument")
+            supporting = item.get("supporting_results") or {}
+            break_type = supporting.get("break_type") if isinstance(supporting, dict) else None
             status_val = RootCauseStatus(
                 item.get("root_cause_status", RootCauseStatus.PARTIALLY_IDENTIFIED.value)
             )
@@ -418,9 +444,9 @@ class BoundedBreakInvestigator:
             if strict_content_check:
                 cited_position_ids = [eid for eid in cited if eid in position_rows]
                 if not cited_position_ids:
-                    # Reject findings that lack position/break-type evidence (e.g., audit-only IDs)
                     continue
                 if not cls._matches_cited_position_evidence(
+                    break_type=break_type,
                     account=account,
                     instrument=instrument,
                     expected_amount=expected_amount,
@@ -442,7 +468,7 @@ class BoundedBreakInvestigator:
                     root_cause=str(item["root_cause"]),
                     root_cause_status=status_val,
                     evidence_ids=cited,
-                    supporting_results=item.get("supporting_results", {}),
+                    supporting_results=supporting if isinstance(supporting, dict) else {},
                     confidence=float(item.get("confidence", 0.5)),
                     unresolved_questions=unresolved_qs,
                 )

@@ -154,6 +154,9 @@ class ReadOnlyLedgerMCPServer:
     def verify_audit_chain(self, limit: int = 1000) -> dict[str, Any]:
         safe_limit = max(1, min(int(limit), 5000))
         with self._open_read_only() as conn:
+            total_entries = int(
+                conn.execute("SELECT COUNT(*) AS cnt FROM audit_ledger").fetchone()["cnt"]
+            )
             rows = [
                 dict(r)
                 for r in conn.execute(
@@ -192,8 +195,17 @@ class ReadOnlyLedgerMCPServer:
 
             expected_prev = str(entry_hash or "")
 
+        entries_checked = len(rows)
+        truncated = total_entries > entries_checked
+        complete_chain_checked = not truncated
+        verification_scope = "full" if complete_chain_checked else "partial_limit"
+
         payload = {
-            "entries_checked": len(rows),
+            "entries_checked": entries_checked,
+            "total_entries_in_ledger": total_entries,
+            "truncated": truncated,
+            "complete_chain_checked": complete_chain_checked,
+            "verification_scope": verification_scope,
             "chain_valid": chain_valid,
             "mismatch_id": mismatch_id,
             "reason": reason,
@@ -219,6 +231,10 @@ class ReadOnlyLedgerMCPServer:
         payload = {
             "entries": rows,
             "count": len(rows),
+            "total_entries_in_ledger": chain_check["total_entries_in_ledger"],
+            "truncated": chain_check["truncated"],
+            "complete_chain_checked": chain_check["complete_chain_checked"],
+            "verification_scope": chain_check["verification_scope"],
             "chain_valid": chain_check["chain_valid"],
             "chain_reason": chain_check["reason"],
             "chain_evidence_id": chain_check["evidence_id"],
@@ -271,6 +287,7 @@ class ReadOnlyLedgerMCPServer:
             "audit_event_types": [e.get("event_type") for e in audit_entries],
             "audit_entry_count": len(audit_entries),
             "audit_chain_valid": audit_status["chain_valid"],
+            "audit_complete_chain_checked": audit_status["complete_chain_checked"],
         }
         return {"evidence_id": self._evidence_id("break_summary", payload), **payload}
 

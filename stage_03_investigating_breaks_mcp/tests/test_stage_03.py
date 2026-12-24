@@ -109,6 +109,55 @@ def _make_seeded_db(tmp_path: Path, *, include_positions: bool = True) -> Path:
         return db_path
 
 
+def test_missing_db_raises_file_not_found(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        ReadOnlyLedgerMCPServer(tmp_path / "does_not_exist.db")
+
+
+def test_read_only_connection_blocks_writes_ddl_and_attach(tmp_path: Path) -> None:
+    db_path = _make_seeded_db(tmp_path)
+    mcp = ReadOnlyLedgerMCPServer(db_path)
+
+    blocked_statements = [
+        "INSERT INTO audit_ledger (created_at_utc, event_type, payload_json, prev_hash, entry_hash) VALUES ('x','y','{}','0','1')",
+        "UPDATE audit_ledger SET event_type = 'TAMPERED'",
+        "DELETE FROM audit_ledger",
+        "DROP TABLE audit_ledger",
+        "ATTACH DATABASE ':memory:' AS stolen",
+    ]
+    for sql in blocked_statements:
+        with pytest.raises(sqlite3.DatabaseError):
+            with mcp._open_read_only() as conn:
+                conn.execute(sql)
+
+
+def test_mcp_and_direct_query_parity(tmp_path: Path) -> None:
+    db_path = _make_seeded_db(tmp_path)
+    mcp = ReadOnlyLedgerMCPServer(db_path)
+
+    mcp_positions = mcp.get_positions_and_cash()["rows"]
+    mcp_audit = mcp.get_audit_chain_status(limit=50)["entries"]
+
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    direct_positions = [dict(r) for r in conn.execute("SELECT * FROM positions_and_cash ORDER BY id")]
+    direct_audit = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT id, created_at_utc, event_type, prev_hash, entry_hash, payload_json
+            FROM audit_ledger
+            ORDER BY id ASC
+            LIMIT 50
+            """
+        )
+    ]
+    conn.close()
+
+    assert mcp_positions == direct_positions
+    assert mcp_audit == direct_audit
+
+
 def test_real_schema_break_summary_and_two_separate_findings(tmp_path: Path) -> None:
     db_path = _make_seeded_db(tmp_path)
     mcp = ReadOnlyLedgerMCPServer(db_path)
@@ -137,13 +186,32 @@ def test_real_schema_break_summary_and_two_separate_findings(tmp_path: Path) -> 
     registry.close()
 
 
-def test_verify_audit_chain_valid_on_seeded_db_and_detects_tamper(tmp_path: Path) -> None:
+def test_empty_positions_table_returns_insufficient_evidence(tmp_path: Path) -> None:
+    db_path = _make_seeded_db(tmp_path, include_positions=False)
+    mcp = ReadOnlyLedgerMCPServer(db_path)
+    registry = ReadOnlyToolRegistry(mcp)
+    agent = BoundedBreakInvestigator(mcp, registry=registry)
+    report = agent.run_investigation(idempotency_key="idem_empty")
+    assert report.status == InvestigationStatus.INSUFFICIENT_EVIDENCE
+    assert report.breaks == []
+    registry.close()
+
+
+def test_verify_audit_chain_scope_and_tamper_detection(tmp_path: Path) -> None:
     db_path = _make_seeded_db(tmp_path)
     mcp = ReadOnlyLedgerMCPServer(db_path)
 
-    initial = mcp.verify_audit_chain()
-    assert initial["entries_checked"] >= 3
-    assert initial["chain_valid"] is True
+    partial = mcp.verify_audit_chain(limit=1)
+    assert partial["entries_checked"] == 1
+    assert partial["total_entries_in_ledger"] >= 3
+    assert partial["truncated"] is True
+    assert partial["complete_chain_checked"] is False
+    assert partial["verification_scope"] == "partial_limit"
+
+    full = mcp.verify_audit_chain(limit=1000)
+    assert full["complete_chain_checked"] is True
+    assert full["verification_scope"] == "full"
+    assert full["chain_valid"] is True
 
     conn = sqlite3.connect(db_path)
     triggers = [
@@ -161,6 +229,77 @@ def test_verify_audit_chain_valid_on_seeded_db_and_detects_tamper(tmp_path: Path
     after_tamper = mcp.verify_audit_chain()
     assert after_tamper["chain_valid"] is False
     assert after_tamper["mismatch_id"] == 2
+
+
+def test_business_message_dedup_exception_retry_and_cap(tmp_path: Path) -> None:
+    db_path = _make_seeded_db(tmp_path)
+    mcp = ReadOnlyLedgerMCPServer(db_path)
+    registry = ReadOnlyToolRegistry(mcp)
+
+    first = mcp.record_intake_arrival(
+        idempotency_key="idem_retry_01",
+        trade_id="SETT-0530-01",
+        message_type="MT541",
+        source_system="SWIFT",
+        audit_entry_id=1,
+    )
+    assert first.status == IntakeStatus.NEW_ARRIVAL
+    assert first.should_investigate is True
+
+    mcp.update_intake_outcome(
+        idempotency_key="idem_retry_01",
+        processing_status="EXCEPTION",
+        outcome_json='{"status":"INSUFFICIENT_EVIDENCE"}',
+    )
+
+    retry_1 = mcp.record_intake_arrival(
+        idempotency_key="idem_retry_01",
+        trade_id="SETT-0530-01",
+        message_type="MT541",
+        source_system="SWIFT",
+        max_exception_retries=1,
+    )
+    assert retry_1.should_investigate is True
+
+    retry_2 = mcp.record_intake_arrival(
+        idempotency_key="idem_retry_01",
+        trade_id="SETT-0530-01",
+        message_type="MT541",
+        source_system="SWIFT",
+        max_exception_retries=1,
+    )
+    assert retry_2.should_investigate is False
+    registry.close()
+
+
+def test_tool_registry_errors_and_malformed_args(tmp_path: Path) -> None:
+    db_path = _make_seeded_db(tmp_path)
+    mcp = ReadOnlyLedgerMCPServer(db_path)
+    registry = ReadOnlyToolRegistry(mcp)
+
+    assert registry.call_tool(step_number=1, tool_name="drop_all_tables", raw_args={}).error.code == "UNKNOWN_TOOL"
+    assert registry.call_tool(step_number=2, tool_name="get_audit_chain_status", raw_args={"limit": 0}).error.code == "INVALID_TOOL_ARGS"
+    assert registry.call_tool(step_number=3, tool_name="get_positions_and_cash", raw_args={"unexpected": 1}).error.code == "INVALID_TOOL_ARGS"
+    registry.close()
+
+
+def test_tool_timeout_returns_structured_error(tmp_path: Path) -> None:
+    db_path = _make_seeded_db(tmp_path)
+    mcp = ReadOnlyLedgerMCPServer(db_path)
+    registry = ReadOnlyToolRegistry(mcp)
+
+    def _slow_handler(_args):
+        time.sleep(0.2)
+        return {"evidence_id": "ev_slow", "rows": []}
+
+    registry._tools["get_positions_and_cash"].handler = _slow_handler
+    registry._tools["get_positions_and_cash"].timeout_s = 0.02
+
+    rec = registry.call_tool(step_number=1, tool_name="get_positions_and_cash", raw_args={})
+    assert not rec.ok
+    assert rec.error is not None
+    assert rec.error.code == "TOOL_TIMEOUT"
+    registry.close()
 
 
 def test_planner_timeout_enforced_with_elapsed_bound(tmp_path: Path) -> None:
@@ -184,7 +323,7 @@ def test_planner_timeout_enforced_with_elapsed_bound(tmp_path: Path) -> None:
     registry.close()
 
 
-def test_evidence_validation_rejects_audit_only_evidence_and_bad_variance(tmp_path: Path) -> None:
+def test_evidence_validation_enforces_break_type_and_rejects_bypass(tmp_path: Path) -> None:
     db_path = _make_seeded_db(tmp_path)
     mcp = ReadOnlyLedgerMCPServer(db_path)
     registry = ReadOnlyToolRegistry(mcp)
@@ -208,6 +347,18 @@ def test_evidence_validation_rejects_audit_only_evidence_and_bad_variance(tmp_pa
                     "variance": "-4200000.00",
                     "root_cause": "Cited audit evidence only",
                     "evidence_ids": [audit_ev],
+                    "supporting_results": {"break_type": "cash"},
+                },
+                {
+                    "break_id": "BRK-TYPE-MISMATCH",
+                    "account": "PB-PRIME-01",
+                    "instrument": "US88160R1014",
+                    "expected_amount": "4200000.00",
+                    "actual_amount": "0.00",
+                    "variance": "-4200000.00",
+                    "root_cause": "Cash numbers labeled as quantity break",
+                    "evidence_ids": [pos_ev],
+                    "supporting_results": {"break_type": "quantity"},
                 },
                 {
                     "break_id": "BRK-BAD-VAR",
@@ -218,9 +369,10 @@ def test_evidence_validation_rejects_audit_only_evidence_and_bad_variance(tmp_pa
                     "variance": "0.00",
                     "root_cause": "Wrong variance",
                     "evidence_ids": [pos_ev],
+                    "supporting_results": {"break_type": "cash"},
                 },
             ],
-            "summary": "Both should be rejected.",
+            "summary": "All three should be rejected.",
         }
 
     agent = BoundedBreakInvestigator(mcp, registry=registry, planner=_planner)
