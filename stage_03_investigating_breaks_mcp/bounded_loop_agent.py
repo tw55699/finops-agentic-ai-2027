@@ -20,6 +20,8 @@ from .tool_registry import ReadOnlyToolRegistry
 
 PlannerFn = Callable[[int, list[ToolCallRecord]], dict[str, Any]]
 
+SUPPORTED_BREAK_TYPES = frozenset({"cash", "quantity"})
+
 
 @dataclass(frozen=True)
 class LoopConfig:
@@ -76,6 +78,8 @@ class BoundedBreakInvestigator:
             raw_breaks = summary_record.result_summary.get("position_breaks") or []
             finding_idx = 0
             for b in raw_breaks:
+                if not isinstance(b, dict):
+                    continue
                 account = b.get("account_id") or b.get("account")
                 instrument = b.get("asset_key") or b.get("instrument")
                 reason = b.get("break_reason") or "Ledger variance detected"
@@ -210,8 +214,30 @@ class BoundedBreakInvestigator:
                     start=start,
                     summary="Planner call timed out before returning a decision.",
                 )
+            except Exception as exc:
+                pool.shutdown(wait=False, cancel_futures=True)
+                return self._build_partial_report(
+                    idempotency_key=idempotency_key,
+                    status=InvestigationStatus.TOOL_ERROR,
+                    steps_used=steps_used,
+                    history=history,
+                    evidence_ids=collected_evidence_ids,
+                    start=start,
+                    summary=f"Planner raised {type(exc).__name__}: {exc}",
+                )
             else:
                 pool.shutdown(wait=True)
+
+            if not isinstance(decision, dict):
+                return self._build_partial_report(
+                    idempotency_key=idempotency_key,
+                    status=InvestigationStatus.TOOL_ERROR,
+                    steps_used=steps_used,
+                    history=history,
+                    evidence_ids=collected_evidence_ids,
+                    start=start,
+                    summary=f"Planner returned non-dict decision: {type(decision).__name__}.",
+                )
 
             action = decision.get("action")
 
@@ -222,7 +248,11 @@ class BoundedBreakInvestigator:
                     history=history,
                     strict_content_check=self.config.strict_evidence_content_check,
                 )
-                unresolved = list(decision.get("unresolved_questions", []))
+                unresolved = (
+                    list(decision.get("unresolved_questions", []))
+                    if isinstance(decision.get("unresolved_questions"), list)
+                    else []
+                )
                 if not collected_evidence_ids:
                     status = InvestigationStatus.INSUFFICIENT_EVIDENCE
                     unresolved.append("No tool evidence IDs were collected during investigation.")
@@ -343,6 +373,8 @@ class BoundedBreakInvestigator:
         cited_position_ids: list[str],
         position_evidence_rows: dict[str, list[dict[str, Any]]],
     ) -> bool:
+        if break_type not in SUPPORTED_BREAK_TYPES:
+            return False
         if variance != (actual_amount - expected_amount):
             return False
 
@@ -383,27 +415,6 @@ class BoundedBreakInvestigator:
                     and variance == (obs_qty - exp_qty)
                 ):
                     return True
-            else:
-                exp_cash = _safe_decimal(row.get("expected_cash"))
-                obs_cash = _safe_decimal(row.get("observed_cash"))
-                if (
-                    exp_cash is not None
-                    and obs_cash is not None
-                    and expected_amount == exp_cash
-                    and actual_amount == obs_cash
-                    and variance == (obs_cash - exp_cash)
-                ):
-                    return True
-                exp_qty = _safe_decimal(row.get("expected_qty"))
-                obs_qty = _safe_decimal(row.get("observed_qty"))
-                if (
-                    exp_qty is not None
-                    and obs_qty is not None
-                    and expected_amount == exp_qty
-                    and actual_amount == obs_qty
-                    and variance == (obs_qty - exp_qty)
-                ):
-                    return True
 
         return False
 
@@ -425,21 +436,33 @@ class BoundedBreakInvestigator:
         for item in raw_breaks:
             if not isinstance(item, dict):
                 continue
-            cited = [eid for eid in item.get("evidence_ids", []) if eid in valid_set]
+            raw_eids = item.get("evidence_ids")
+            if not isinstance(raw_eids, list):
+                continue
+            cited = [eid for eid in raw_eids if eid in valid_set]
             if not cited:
                 continue
 
-            expected_amount = Decimal(str(item["expected_amount"]))
-            actual_amount = Decimal(str(item["actual_amount"]))
-            variance = Decimal(str(item["variance"]))
+            expected_amount = _safe_decimal(item.get("expected_amount"))
+            actual_amount = _safe_decimal(item.get("actual_amount"))
+            variance = _safe_decimal(item.get("variance"))
+            if expected_amount is None or actual_amount is None or variance is None:
+                continue
+
             account = item.get("account")
             instrument = item.get("instrument")
-            supporting = item.get("supporting_results") or {}
-            break_type = supporting.get("break_type") if isinstance(supporting, dict) else None
-            status_val = RootCauseStatus(
-                item.get("root_cause_status", RootCauseStatus.PARTIALLY_IDENTIFIED.value)
-            )
-            unresolved_qs = list(item.get("unresolved_questions", []))
+            supporting = item.get("supporting_results")
+            supporting_dict = supporting if isinstance(supporting, dict) else {}
+            break_type = supporting_dict.get("break_type")
+
+            raw_status = item.get("root_cause_status", RootCauseStatus.PARTIALLY_IDENTIFIED.value)
+            try:
+                status_val = RootCauseStatus(raw_status)
+            except ValueError:
+                continue
+
+            raw_qs = item.get("unresolved_questions")
+            unresolved_qs = list(raw_qs) if isinstance(raw_qs, list) else []
 
             if strict_content_check:
                 cited_position_ids = [eid for eid in cited if eid in position_rows]
@@ -457,19 +480,24 @@ class BoundedBreakInvestigator:
                 ):
                     continue
 
+            try:
+                confidence = float(item.get("confidence", 0.5))
+            except (TypeError, ValueError):
+                confidence = 0.5
+
             findings.append(
                 BreakFinding(
-                    break_id=str(item["break_id"]),
+                    break_id=str(item.get("break_id", "BRK-UNKNOWN")),
                     account=account,
                     instrument=instrument,
                     expected_amount=expected_amount,
                     actual_amount=actual_amount,
                     variance=variance,
-                    root_cause=str(item["root_cause"]),
+                    root_cause=str(item.get("root_cause", "")),
                     root_cause_status=status_val,
                     evidence_ids=cited,
-                    supporting_results=supporting if isinstance(supporting, dict) else {},
-                    confidence=float(item.get("confidence", 0.5)),
+                    supporting_results=supporting_dict,
+                    confidence=max(0.0, min(1.0, confidence)),
                     unresolved_questions=unresolved_qs,
                 )
             )

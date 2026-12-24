@@ -323,7 +323,27 @@ def test_planner_timeout_enforced_with_elapsed_bound(tmp_path: Path) -> None:
     registry.close()
 
 
-def test_evidence_validation_enforces_break_type_and_rejects_bypass(tmp_path: Path) -> None:
+def test_planner_exception_and_non_dict_return_structured_error(tmp_path: Path) -> None:
+    db_path = _make_seeded_db(tmp_path)
+    mcp = ReadOnlyLedgerMCPServer(db_path)
+    registry = ReadOnlyToolRegistry(mcp)
+
+    def _boom(_step, _hist):
+        raise RuntimeError("planner exploded")
+
+    agent_boom = BoundedBreakInvestigator(mcp, registry=registry, planner=_boom)
+    rep_boom = agent_boom.run_investigation(idempotency_key="idem_boom")
+    assert rep_boom.status == InvestigationStatus.TOOL_ERROR
+    assert "RuntimeError" in rep_boom.summary
+
+    agent_none = BoundedBreakInvestigator(mcp, registry=registry, planner=lambda _s, _h: None)
+    rep_none = agent_none.run_investigation(idempotency_key="idem_none")
+    assert rep_none.status == InvestigationStatus.TOOL_ERROR
+    assert "non-dict" in rep_none.summary
+    registry.close()
+
+
+def test_evidence_validation_rejects_missing_or_unknown_break_type_and_malformed_items(tmp_path: Path) -> None:
     db_path = _make_seeded_db(tmp_path)
     mcp = ReadOnlyLedgerMCPServer(db_path)
     registry = ReadOnlyToolRegistry(mcp)
@@ -339,6 +359,27 @@ def test_evidence_validation_enforces_break_type_and_rejects_bypass(tmp_path: Pa
             "action": "finish",
             "breaks": [
                 {
+                    "break_id": "BRK-NO-TYPE",
+                    "account": "PB-PRIME-01",
+                    "instrument": "US88160R1014",
+                    "expected_amount": "4200000.00",
+                    "actual_amount": "0.00",
+                    "variance": "-4200000.00",
+                    "root_cause": "Missing break_type",
+                    "evidence_ids": [pos_ev],
+                },
+                {
+                    "break_id": "BRK-BAD-TYPE",
+                    "account": "PB-PRIME-01",
+                    "instrument": "US88160R1014",
+                    "expected_amount": "15000",
+                    "actual_amount": "0",
+                    "variance": "-15000",
+                    "root_cause": "Unsupported break_type 'shares'",
+                    "evidence_ids": [pos_ev],
+                    "supporting_results": {"break_type": "shares"},
+                },
+                {
                     "break_id": "BRK-AUDIT-ONLY",
                     "account": "PB-PRIME-01",
                     "instrument": "US88160R1014",
@@ -350,33 +391,20 @@ def test_evidence_validation_enforces_break_type_and_rejects_bypass(tmp_path: Pa
                     "supporting_results": {"break_type": "cash"},
                 },
                 {
-                    "break_id": "BRK-TYPE-MISMATCH",
+                    "break_id": "BRK-MALFORMED",
                     "account": "PB-PRIME-01",
-                    "instrument": "US88160R1014",
-                    "expected_amount": "4200000.00",
+                    "expected_amount": "NaN",
                     "actual_amount": "0.00",
-                    "variance": "-4200000.00",
-                    "root_cause": "Cash numbers labeled as quantity break",
-                    "evidence_ids": [pos_ev],
-                    "supporting_results": {"break_type": "quantity"},
-                },
-                {
-                    "break_id": "BRK-BAD-VAR",
-                    "account": "PB-PRIME-01",
-                    "instrument": "US88160R1014",
-                    "expected_amount": "4200000.00",
-                    "actual_amount": "0.00",
-                    "variance": "0.00",
-                    "root_cause": "Wrong variance",
+                    "root_cause": "Missing variance and NaN",
                     "evidence_ids": [pos_ev],
                     "supporting_results": {"break_type": "cash"},
                 },
             ],
-            "summary": "All three should be rejected.",
+            "summary": "All invalid findings should be rejected.",
         }
 
     agent = BoundedBreakInvestigator(mcp, registry=registry, planner=_planner)
-    report = agent.run_investigation(idempotency_key="idem_bypass")
+    report = agent.run_investigation(idempotency_key="idem_strict_types")
     assert report.status == InvestigationStatus.INSUFFICIENT_EVIDENCE
     assert report.breaks == []
     registry.close()
