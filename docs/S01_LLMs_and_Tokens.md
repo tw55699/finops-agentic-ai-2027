@@ -82,11 +82,8 @@ All models were evaluated using `stage_01_llms_and_tokens.benchmark_models` acro
 | `gemini:gemini-3.5-flash-lite` (Dec 14\) | `0.0` | **100.0%** (4/4) | `True` | **691.50** | 269.2 | \$0.30 / \$2.50 | **\$20.01** |
 | `gemini:gemini-3.5-flash-lite` (Dec 14\) | `0.3` | **100.0%** (4/4) | — | 2,675.02 | 269.2 | \$0.30 / \$2.50 | **\$20.01** |
 | `gemini:gemini-3.5-flash-lite` (Dec 14\) | `0.7` | **100.0%** (4/4) | — | 1,213.68 | 269.2 | \$0.30 / \$2.50 | **\$20.01** |
-| `gemini:gemini-3.5-flash-lite` (Dec 15\) | `0.0` | **100.0%** (4/4) | `True` | 1,750.07 | 269.2 | \$0.30 / \$2.50 | **\$21.09** |
-| `gemini:gemini-3.5-flash-lite` (Dec 15\) | `0.3` | **100.0%** (4/4) | — | 1,190.74 | 269.2 | \$0.30 / \$2.50 | **\$21.09** |
-| `gemini:gemini-3.5-flash-lite` (Dec 15\) | `0.7` | **100.0%** (4/4) | — | 823.45 | 269.2 | \$0.30 / \$2.50 | **\$21.09** |
 
-*\*Note on latency & cost:* The `gemini-3.1-flash-lite` `T=0.0` sweep absorbed a transient `503` retry backoff on `MT541-003` (`40,089.32ms`), confirming end-to-end resilience without data loss. For `gemini-3.5-flash-lite` (`860` prompt tokens and `217` completion tokens per 4-fixture pass), standard paid pricing (`$0.30` input / `$2.50` output per 1M tokens) yields `$20.01` per 100,000 daily messages from the aggregate 4-fixture token cost (`$80.05` across 4 messages per 100k batch), and `$21.09` when averaging per-record daily projections in `benchmark_results_20261215_140712.json`. Across temperatures, `FEE-002` also returned both `"318.90"` and `"318,90"`, all scored as exact matches via normalized decimal parsing.
+*\*Note on latency & cost:* The `gemini-3.1-flash-lite` `T=0.0` sweep absorbed a transient `503` retry backoff on `MT541-003` (`40,089.32ms`), confirming end-to-end resilience without data loss. For `gemini-3.5-flash-lite` (`860` prompt tokens and `217` completion tokens per 4-fixture pass), standard paid pricing (`$0.30` input / `$2.50` output per 1M tokens) yields `$20.01` per 100,000 daily messages from the aggregate 4-fixture token cost (`$80.05` across 4 messages per 100k batch).
 
 ---
 
@@ -111,7 +108,7 @@ Scaling up to `llama3.2:3b` (\~`2.0 GB` quantized weights) solved `MT541-001` an
 ### 5.3 Why `gemini-3.5-flash-lite` Is the Production Baseline
 
 * **100% extraction accuracy across all temperatures:** Both `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite` achieved `4/4` (`100.0%`) exact matches at `T=0.0`, `T=0.3`, and `T=0.7` with clean JSON types (`"isin": null` on `FEE-002`) and zero parse errors.  
-* **Sub-second nominal latency:** Without retry delays, `gemini-3.5-flash-lite` averaged `691.50ms` at `T=0.0` on the Dec 14 baseline and `823.45ms` at `T=0.7` in the Dec 15 benchmark run.  
+* **Sub-second nominal latency:** Without retry delays, `gemini-3.5-flash-lite` averaged `691.50ms` at `T=0.0` on the Dec 14 baseline.  
 * **Lifecycle longevity:** `gemini-3.5-flash-lite` replaces `gemini-3.1-flash-lite` as the forward default for Stages 2–6.
 
 ---
@@ -120,12 +117,32 @@ Scaling up to `llama3.2:3b` (\~`2.0 GB` quantized weights) solved `MT541-001` an
 
 - [x] **CLI Ingestion & Fixture Parsing:** Verified against `MT541` and `FEE_FEED` fixtures via `python -m stage_01_llms_and_tokens.benchmark_models` (including the 10-drift-run benchmark on December 15, 2026).  
 - [x] **Zero-Drift Determinism:** Confirmed `is_zero_drift: true` across 10 consecutive runs at `temperature=0.0` on `MT541-001`.  
-- [x] **Token Economics & Cost Model:** Quantified token usage and 100k daily volume cost (`$0.00` local vs. `$20.01/day` aggregate / `$21.09/day` per-record average on `gemini-3.5-flash-lite`).  
+- [x] **Token Economics & Cost Model:** Quantified token usage and 100k daily volume cost (`$0.00` local vs. `$20.01/day` on `gemini-3.5-flash-lite`).  
 - [x] **Shared Client & Offline Regression Suite:** All 41 unit tests passing across `shared/tests/test_gemini_client.py` and `stage_01_llms_and_tokens/tests/test_stage_01.py`.
 
 ---
 
-## 7\. Handoff to Stage 2
+## 7\. Quick Commands
+
+1. **Run Stage 1 Shared Client & Offline Regression Suite:**
+
+```
+python -m pytest shared/tests/test_gemini_client.py stage_01_llms_and_tokens/tests/test_stage_01.py -v
+```
+
+2. **Running Stage 1 Benchmarks**
+
+Run the side-by-side local (`ollama:llama3.2:1b`) vs. cloud (`gemini:gemini-3.5-flash-lite`) benchmark from the repository root:
+
+```
+python -m stage_01_llms_and_tokens.benchmark_models --providers ollama gemini --ollama-model llama3.2:1b --gemini-model gemini-3.5-flash-lite --drift-runs 10
+```
+
+You can also run a single provider or quick drift check (such as `--providers gemini --drift-runs 1`).
+
+---
+
+## 8\. Handoff to Stage 2
 
 Stage 1 proves that while `gemini-3.5-flash-lite` reliably extracts raw fields, **LLMs still emit string representations** (including comma decimals such as `"318,90"` alongside `"318.90"`), and smaller local models emit currency symbols and comma separators. In **Stage 2 (`stage_02_structured_outputs_tools/`)**, all raw extractions will pass through:
 

@@ -31,7 +31,7 @@ class CostRate:
 # Configurable illustrative rate card ($ per 1M tokens); local is $0.00 API cost
 DEFAULT_RATES: dict[str, CostRate] = {
     "ollama": CostRate(input_per_1m_usd=0.0, output_per_1m_usd=0.0),
-    "gemini": CostRate(input_per_1m_usd=0.35, output_per_1m_usd=2.50),
+    "gemini": CostRate(input_per_1m_usd=0.30, output_per_1m_usd=2.50),
 }
 
 
