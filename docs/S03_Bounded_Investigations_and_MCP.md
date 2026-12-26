@@ -11,7 +11,7 @@ At 05:30 AM in the institutional reconciliation lifecycle, the operations desk m
 Stage 3 establishes a bounded investigation harness with read-only MCP-style database tools. It addresses six operational requirements:
 
 1. **Read-Only Investigation Access:** Query `positions_and_cash` and `audit_ledger` without allowing writes, DDL, or database attachment.
-2. **Bounded Execution:** Limit investigation steps and execution time.
+2. **Bounded Execution:** Limit investigation steps (6-step cap via `max_steps=6`) and execution time.
 3. **Evidence-Grounded Findings:** Report cash and quantity breaks separately, with evidence IDs and reconciliation arithmetic validated against position records.
 4. **Audit-Chain Parity:** Independently verify the Stage 2 SHA-256 audit chain using the same canonical hash calculation.
 5. **Intake Deduplication & Retry Control:** Suppress repeated business messages and cap exception retries without modifying Stage 2's append-only audit ledger.
@@ -47,9 +47,9 @@ finops-agentic-ai-2027/
 - **Stage 2 schema and audit-chain parity (`mcp_server.py`):** `get_positions_and_cash()` and `get_break_summary()` query the existing `positions_and_cash` fields. `_compute_entry_hash()` uses `created_at_utc`, `event_type`, `payload_json`, and `prev_hash`, with sorted keys and compact JSON separators, matching Stage 2's `SqliteLedger.compute_entry_hash()`.
 - **Audit verification scope (`mcp_server.py`):** `verify_audit_chain()` checks the genesis hash, consecutive links, and entry hashes. Its result reports `entries_checked`, `total_entries_in_ledger`, `truncated`, `complete_chain_checked`, and `verification_scope` (`full` or `partial_limit`).
 - **Bounded tool dispatch (`tool_registry.py`):** The registry exposes allow-listed read-only tools, validates arguments against typed schemas, handles malformed arguments and tool errors, applies per-tool timeouts, and caches repeated tool calls.
-- **Bounded investigation loop (`bounded_loop_agent.py`):** `LoopConfig` applies a maximum step count, wall-clock deadline, planner timeout, and repeated-tool-call limit. The default planner emits separate cash and quantity findings from collected tool outputs.
-- **Evidence and reconciliation validation (`bounded_loop_agent.py`):** Findings must cite collected position/break evidence, identify an explicit `cash` or `quantity` break type, and satisfy `variance = actual_amount - expected_amount` against the corresponding database columns. Audit-only citations and mismatched evidence types are rejected. Malformed finding values are handled without crashing the loop.
-- **Planner timeout boundary (`bounded_loop_agent.py`):** Planner execution uses a bounded future and returns a structured timeout/error result. Python cannot forcibly terminate a thread that is already running; repeated hangs can leave background threads until process exit. A process boundary or client-enforced network timeout is required before connecting untrusted or live LLM planners.
+- **Bounded investigation loop (`bounded_loop_agent.py`):** `LoopConfig` enforces a six-step cap (`max_steps=6`), wall-clock deadline, planner timeout, and repeated-tool-call limit. The default planner emits separate cash and quantity findings from collected tool outputs.
+- **Evidence and reconciliation validation (`bounded_loop_agent.py`):** Findings must cite collected position/break evidence, identify an explicit `cash` or `quantity` break type, and satisfy `variance = actual_amount - expected_amount` against the corresponding database columns. Audit-only citations and mismatched evidence types are rejected. Final `BreakFinding(...)` construction is wrapped in a `try...except (ValidationError, TypeError, ValueError)` boundary so malformed field types are skipped cleanly without crashing the loop.
+- **Thread-based timeout limitation (`bounded_loop_agent.py` & `tool_registry.py`):** Both the planner and tool registry rely on thread-based timeouts. Cancelling a future does not forcibly terminate a thread that is already running; repeated hangs can leave background threads active until process exit. Production deployments with untrusted planners or slow external I/O require process isolation or enforceable client/network timeouts.
 
 ---
 

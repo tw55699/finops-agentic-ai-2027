@@ -4,6 +4,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from pydantic import ValidationError
 import time
 from typing import Any
 
@@ -485,22 +486,26 @@ class BoundedBreakInvestigator:
             except (TypeError, ValueError):
                 confidence = 0.5
 
-            findings.append(
-                BreakFinding(
-                    break_id=str(item.get("break_id", "BRK-UNKNOWN")),
-                    account=account,
-                    instrument=instrument,
-                    expected_amount=expected_amount,
-                    actual_amount=actual_amount,
-                    variance=variance,
-                    root_cause=str(item.get("root_cause", "")),
-                    root_cause_status=status_val,
-                    evidence_ids=cited,
-                    supporting_results=supporting_dict,
-                    confidence=max(0.0, min(1.0, confidence)),
-                    unresolved_questions=unresolved_qs,
+            try:
+                findings.append(
+                    BreakFinding(
+                        break_id=str(item.get("break_id", "BRK-UNKNOWN")),
+                        account=account,
+                        instrument=instrument,
+                        expected_amount=expected_amount,
+                        actual_amount=actual_amount,
+                        variance=variance,
+                        root_cause=str(item.get("root_cause", "")),
+                        root_cause_status=status_val,
+                        evidence_ids=cited,
+                        supporting_results=supporting_dict,
+                        confidence=max(0.0, min(1.0, confidence)),
+                        unresolved_questions=unresolved_qs,
+                    )
                 )
-            )
+            except (ValidationError, TypeError, ValueError):
+                continue
+
         return findings
 
     @staticmethod
