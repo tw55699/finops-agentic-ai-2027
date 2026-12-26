@@ -33,7 +33,7 @@ The 6-stage engineering plan translates this acute operational failure into an e
 [Stage 3: Bounded Investigations]  ──> Read-Only MCP-Style Tools & Evidence Validation
          │
          ▼
-[Stage 4: Compliance Engine]       ──> Hybrid RAG, BM25/Vector Search over Legal Mandates
+[Stage 4: Live Agent & Compliance] ──> LLM ReAct, MCP Protocol & Hybrid RAG
          │
          ▼
 [Stage 5: Multi-Agent Governance]  ──> Dual-Control Separation (Investigator vs Approver Agent)
@@ -129,8 +129,11 @@ finops-agentic-ai-2027/
 │   ├── bounded_loop_agent.py
 │   └── tests/
 │       └── test_stage_03.py
-├── stage_04_agentic_rag_compliance/     # [Planned]
+├── stage_04_live_agent_compliance/       # [Planned]
 │   ├── __init__.py
+│   ├── react_agent.py
+│   ├── mcp_client.py
+│   ├── mcp_server.py
 │   ├── hybrid_retriever.py
 │   ├── mandate_chunker.py
 │   ├── rule_evaluator.py
@@ -191,17 +194,21 @@ finops-agentic-ai-2027/
   - Audit-chain verification reports whether the full chain or only a limited prefix was checked.
   - Stage 3 test suite: **50 passed in 1.44s** (user-supplied local run; no GitHub Actions/CI result is asserted).
 
-## 4.4 Stage 4: Checking the Rules — Agentic RAG, Hybrid Search & Context Engineering
+## 4.4 Stage 4: Live Agent Integration — ReAct, MCP & Compliance RAG
 
-- Estimated Effort: 4.5–5.5 Days (36–44 Engineering Hours)
-- Core Financial Problem: Trade corrections and corporate cash transfers cannot occur in a vacuum. Every fund operates under complex legal parameters, such as Investment Mandates, Limited Partnership Agreements (LPAs), and Counterparty Risk Policies. Standard naive vector search frequently misses critical numerical limits, exact clause cross-references, and negative covenants.
-- Architectural Solution: Development of an Agentic Hybrid Retrieval-Augmented Generation (RAG) pipeline combining sparse lexical search (BM25) for specific clause and identifier matching with dense semantic embeddings for conceptual policy retrieval. Context engineering routines rank and deduplicate legal excerpts, providing the agent with the precise regulatory boundaries governing position overrides, allowable borrow caps, and liquidity buffers.
-- Operational Narrative Link: Before recommending a liquidity transfer to cover the \$4,200,000 cash shortfall, the agent reviews the fund's Global Macro Liquidity Mandate to determine whether drawing down prime credit lines violates counterparty exposure limits or cash concentration covenants.
+- Estimated Effort: 6–7.5 Days (48–60 Engineering Hours)
+- Core Financial Problem: Stage 3 proves that investigation tools can be executed within deterministic limits, but it does not yet demonstrate an LLM choosing tools and adapting its investigation from returned evidence. An in-process MCP-style interface also does not prove interoperability through the Model Context Protocol. The agent must additionally ground its compliance assessment in the fund's investment mandates and restrictions.
+- Architectural Solution: Build Stage 4 in two connected parts:
+  - **Live agent and MCP foundation:** Replace or supplement the Stage 3 deterministic planner with an LLM-driven ReAct loop. The agent selects from explicitly exposed tools, inspects structured results, and decides whether another tool call is justified or whether it has sufficient evidence to stop. Expose investigation tools through a real MCP server and connect through an MCP client using the protocol, rather than direct in-process dispatch. Preserve Stage 3's step limits, deadlines, read-only controls, typed tool contracts, and evidence validation.
+  - **Compliance RAG:** Add a hybrid retrieval pipeline combining sparse lexical search (BM25) for exact clauses and identifiers with dense semantic retrieval for conceptual policy matching. Rank and deduplicate mandate excerpts, then provide clause-level citations to ground the agent's compliance assessment.
+- Operational Narrative Link: Before recommending a liquidity transfer to cover the $4,200,000 cash shortfall, the live agent uses MCP-connected investigation tools to examine available evidence, then retrieves the Global Macro Liquidity Mandate to assess counterparty exposure limits and cash concentration covenants. It must distinguish verified evidence from unresolved questions. Retrieval does not itself authorize a transfer.
 - Verification Gate:
-  - Hybrid retrieval evaluation: BM25 + dense retrieval achieving greater than 90% precision at retrieving relevant clauses within legal mandate PDFs.
-  - Negative covenant detection: Retrieval engine identifies explicit compliance prohibitions (e.g., "Cash reserves shall not drop below 5% of Net Asset Value").
-  - Context footprint test: Agent prompt context remains strictly bounded under 4,000 tokens per evaluation query.
-
+  - **ReAct behaviour:** Tests demonstrate that the LLM can select an appropriate tool, interpret its structured result, make a subsequent tool decision, and stop when evidence is sufficient or execution limits are reached.
+  - **MCP interoperability:** An MCP client successfully discovers and invokes tools exposed by the MCP server through the actual protocol; tests cover invalid arguments, tool errors, and transport failure handling.
+  - **Guardrail preservation:** Live agent calls remain subject to bounded steps, execution deadlines, read-only tool access, and evidence validation.
+  - **Hybrid retrieval evaluation:** BM25 plus dense retrieval is evaluated against a labelled mandate-clause dataset, with a target of greater than 90% precision at retrieving relevant clauses.
+  - **Negative covenant detection:** Retrieval and agent evaluation identify explicit compliance prohibitions and cite the supporting clause.
+  - **Context footprint:** Agent prompt context remains strictly bounded under 4,000 tokens per evaluation query.
 ## 4.5 Stage 5: Dividing Authority — Multi-Agent Desk, A2A & Human-in-the-Loop
 
 - Estimated Effort: 5–6 Days (40–48 Engineering Hours)
@@ -237,10 +244,10 @@ finops-agentic-ai-2027/
 | **Stage 1:** LLMs, Tokens & Determinism | 2.5–3.0 Days | 20–24 Hours | Zero-drift parsing CLI & token economics model |
 | **Stage 2:** Structured Outputs, Tools & Audit Logs | 4.0–5.0 Days | 32–40 Hours | Pydantic validation layer & SHA-256 SQLite ledger |
 | **Stage 3:** Bounded Investigations | 4.5–5.5 Days | 36–44 Hours | Deterministic bounded investigation prototype & read-only MCP-style tools |
-| **Stage 4:** Agentic RAG & Compliance Mandates | 4.5–5.5 Days | 36–44 Hours | Hybrid BM25/Vector search compliance pipeline |
+| **Stage 4:** Live ReAct Agent, MCP & Compliance RAG | 6.0–7.5 Days | 48–60 Hours | LLM-driven agent, protocol-connected tools & cited mandate retrieval |
 | **Stage 5:** Multi-Agent Desk & HITL Orchestration | 5.0–6.0 Days | 40–48 Hours | Dual-agent StateGraph with approval pause gates |
 | **Stage 6:** Evals, Guardrails & Production API UI | 4.5–5.5 Days | 36–44 Hours | Hardened API, guardrails, CI/CD evals & dashboard |
-| **Total Program Scope** | **25.0–31.0 Days** | **200–248 Hours** | **Production-Ready Autonomous FinOps Platform** |
+| **Total Program Scope** | **26.5–33.0 Days** | **212–264 Hours** | **Production-Ready Autonomous FinOps Platform** |
 
 ## 5.2 Sustainable 8-Hour Daily Engineering Structure
 
