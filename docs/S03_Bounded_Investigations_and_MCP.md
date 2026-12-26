@@ -1,93 +1,99 @@
-# Stage 3: Bounded Investigations, Read-Only Tools & Evidence Validation
+# Stage 3: Bounded Investigations & Guardrailed MCP-Style Tools
 
-**Repository:** `finops-agentic-ai-2027` | **Module:** `stage_03_investigating_breaks_mcp/` | **Status:** Completed — Deterministic Bounded Investigation Prototype
-
----
-
-## 1. Objective & Operational Context
-
-At 05:30 AM in the institutional reconciliation lifecycle, the operations desk must investigate a **$4,200,000 cash deficit** and a **15,000-share equity position break** using the Stage 2 SQLite truth layer (`data/finops_ledger.db`).
-
-Stage 3 establishes a bounded investigation harness with read-only MCP-style database tools. It addresses six operational requirements:
-
-1. **Read-Only Investigation Access:** Query `positions_and_cash` and `audit_ledger` without allowing writes, DDL, or database attachment.
-2. **Bounded Execution:** Limit investigation steps (6-step cap via `max_steps=6`) and execution time.
-3. **Evidence-Grounded Findings:** Report cash and quantity breaks separately, with evidence IDs and reconciliation arithmetic validated against position records.
-4. **Audit-Chain Parity:** Independently verify the Stage 2 SHA-256 audit chain using the same canonical hash calculation.
-5. **Intake Deduplication & Retry Control:** Suppress repeated business messages and cap exception retries without modifying Stage 2's append-only audit ledger.
-6. **Failure Handling:** Surface malformed numeric data, tool errors, planner exceptions, and timeouts without silently changing financial values or crashing the investigation loop.
-
-**Implementation boundary:** The completed implementation is a deterministic bounded planner and MCP-style Python tool interface. It is not an LLM-driven ReAct planner and does not demonstrate a live MCP protocol transport server. Custom planners can be injected through `PlannerFn`; live LLM planning and protocol transport remain future integration work.
+**Repository:** `finops-agentic-ai-2027`  
+**Module:** `stage_03_investigating_breaks_mcp/`  
+**Status:** Completed — Deterministic Bounded Investigation Prototype (37/37 Stage 3 tests passed)
 
 ---
 
-## 2. Architecture & Code Components
+## 1. Objective
+
+Stage 3 adds a bounded investigation layer on top of the Stage 2 SQLite ledger (`data/finops_ledger.db`). Its purpose is to investigate seeded reconciliation breaks—specifically the **$4,200,000 cash deficit** and **15,000-share equity position break**—using controlled database tools, bounded execution, and evidence-validated findings.
+
+The implementation is deliberately described as a **deterministic bounded investigation prototype**. The default planner is deterministic; it is not yet a live LLM-driven ReAct agent. Likewise, the tools are exposed through an in-process MCP-style interface; a live MCP protocol transport server has not been demonstrated.
+
+---
+
+## 2. Architecture
 
 ```text
 finops-agentic-ai-2027/
 ├── data/
-│   └── finops_ledger.db                 # Stage 2 SQLite truth layer
-├── stage_02_structured_outputs_tools/
-│   ├── audit_logger.py
-│   └── sqlite_ledger.py
+│   └── finops_ledger.db
+├── docs/
+│   └── S03_Bounded_Investigations_and_MCP.md
 └── stage_03_investigating_breaks_mcp/
     ├── __init__.py
-    ├── schemas.py                       # Pydantic v2 contracts and report models
-    ├── mcp_server.py                    # Read-only queries, audit verification & intake controls
-    ├── tool_registry.py                 # Allow-listed tool dispatch, validation & timeouts
-    ├── bounded_loop_agent.py            # Step/deadline-bounded investigation and evidence checks
+    ├── schemas.py
+    ├── mcp_server.py
+    ├── tool_registry.py
+    ├── bounded_loop_agent.py
     └── tests/
-        └── test_stage_03.py             # Stage 3 integration and regression suite
+        └── test_stage_03.py
 ```
 
-### Key Engineering Decisions
+| Component | Responsibility |
+| :--- | :--- |
+| `schemas.py` | Pydantic v2 contracts for intake decisions, tool-call records, break findings, investigation reports, and status enums |
+| `mcp_server.py` | Read-only SQLite investigation queries, Stage 2 hash-chain verification, and separate Stage 3 intake deduplication/retry persistence |
+| `tool_registry.py` | Allow-listed tool dispatch, argument validation, tool-call deduplication, and timeout handling |
+| `bounded_loop_agent.py` | Step/deadline-bounded investigation loop, planner timeout handling, split findings, and strict evidence validation |
+| `tests/test_stage_03.py` | Stage 3 integration and regression test suite |
 
-- **Read-only database boundary (`mcp_server.py`):** `_open_read_only()` opens SQLite with URI `mode=ro`, enables `PRAGMA query_only = ON`, and installs an authorizer that denies writes, DDL, and `ATTACH`. Investigation tools expose narrow query operations rather than unrestricted SQL execution.
-- **Intake deduplication and retry control (`mcp_server.py`):** `stage3_intake_messages` uses a separate read/write connection to track `NEW_ARRIVAL` and `DUPLICATE_SUPPRESSED` decisions. `EXCEPTION` retries are capped using `max_exception_retries` and `arrival_count`. These intake operations do not mutate Stage 2's `audit_ledger`.
-- **Stage 2 schema and audit-chain parity (`mcp_server.py`):** `get_positions_and_cash()` and `get_break_summary()` query the existing `positions_and_cash` fields. `_compute_entry_hash()` uses `created_at_utc`, `event_type`, `payload_json`, and `prev_hash`, with sorted keys and compact JSON separators, matching Stage 2's `SqliteLedger.compute_entry_hash()`.
-- **Audit verification scope (`mcp_server.py`):** `verify_audit_chain()` checks the genesis hash, consecutive links, and entry hashes. Its result reports `entries_checked`, `total_entries_in_ledger`, `truncated`, `complete_chain_checked`, and `verification_scope` (`full` or `partial_limit`).
-- **Bounded tool dispatch (`tool_registry.py`):** The registry exposes allow-listed read-only tools, validates arguments against typed schemas, handles malformed arguments and tool errors, applies per-tool timeouts, and caches repeated tool calls.
-- **Bounded investigation loop (`bounded_loop_agent.py`):** `LoopConfig` enforces a six-step cap (`max_steps=6`), wall-clock deadline, planner timeout, and repeated-tool-call limit. The default planner emits separate cash and quantity findings from collected tool outputs.
-- **Evidence and reconciliation validation (`bounded_loop_agent.py`):** Findings must cite collected position/break evidence, identify an explicit `cash` or `quantity` break type, and satisfy `variance = actual_amount - expected_amount` against the corresponding database columns. Audit-only citations and mismatched evidence types are rejected. Final `BreakFinding(...)` construction is wrapped in a `try...except (ValidationError, TypeError, ValueError)` boundary so malformed field types are skipped cleanly without crashing the loop.
-- **Thread-based timeout limitation (`bounded_loop_agent.py` & `tool_registry.py`):** Both the planner and tool registry rely on thread-based timeouts. Cancelling a future does not forcibly terminate a thread that is already running; repeated hangs can leave background threads active until process exit. Production deployments with untrusted planners or slow external I/O require process isolation or enforceable client/network timeouts.
-
----
-
-## 3. Investigation & Verification Protocol
-
-1. Ensure the Stage 2 truth-layer database exists and contains the intended fixture data. Do not run the ledger initializer against an existing database unless its behaviour is known to preserve or intentionally replace that data.
-2. Query the break summary, positions and cash records, and audit-chain status through the read-only tools.
-3. Run the bounded investigation. The default planner produces separate findings for non-zero variances:
-   - `BRK-CASH-001`: expected `4200000.00`, actual `0.00`, variance `-4200000.00`.
-   - `BRK-QTY-002`: expected `15000`, actual `0`, variance `-15000`.
-4. Validate that each finding cites relevant position evidence, uses the correct break type, and reconciles exactly to the underlying expected and observed values.
-5. Verify audit integrity and inspect `complete_chain_checked` and `verification_scope` before treating the result as a full-ledger verification.
-6. Exercise missing-database handling, read-only enforcement, malformed numeric data, tool/planner timeouts, retry caps, and insufficient-evidence outcomes.
-
-The synthetic break values are investigation inputs. They do not, by themselves, establish a real-world operational root cause.
+**Read-only boundary:** Investigation queries open SQLite with URI `mode=ro`, enable `PRAGMA query_only = ON`, and install an authorizer that permits read/select/function actions while denying writes, DDL, and `ATTACH`. Stage 3 intake tracking uses a separate read-write connection for idempotency and retry state. The investigation query path is read-only; the complete Stage 3 service is not wholly write-free.
 
 ---
 
-## 4. Verification Summary
+## 3. Engineering Decisions
 
-The Stage 3 regression suite was run locally on Windows:
+* **Bounded investigation loop:** `LoopConfig` sets `max_steps=6`, `wall_clock_deadline_s=15.0`, `planner_timeout_s=5.0`, and `max_repeated_tool_calls=3` by default. `steps_used` counts planner iterations; `tool_calls_used` counts tool-call records. Reports distinguish completion, insufficient evidence, timeout, tool error, and maximum-step termination.
+* **Separate business-message and tool-call deduplication:** `stage3_intake_messages` tracks incoming message idempotency and `EXCEPTION` retry caps using `arrival_count`. The tool registry separately deduplicates repeated tool calls. Stage 3 intake updates do not mutate Stage 2's append-only `audit_ledger`.
+* **Read-only database access:** `ReadOnlyLedgerMCPServer._open_read_only()` uses SQLite `mode=ro`, `PRAGMA query_only = ON`, and an authorizer to reject write, DDL, and `ATTACH` operations.
+* **Stage 2 schema and audit-chain parity:** Position/cash tools query the Stage 2 `positions_and_cash` table. Numeric parsing rejects missing, boolean, non-finite, or malformed values and reports parse errors rather than silently treating them as zero. Audit-chain verification checks the genesis hash and consecutive links, and reports whether the requested check covered the full chain or only a limited prefix.
+* **Split cash and quantity findings:** The deterministic planner emits separate findings for non-zero cash and quantity variances. In the seeded scenario these are cash `4,200,000.00` expected versus `0.00` observed (variance `-4,200,000.00`) and quantity `15,000` expected versus `0` observed (variance `-15,000`). These are synthetic fixture values, not proof of a real operational incident or independently established root cause.
+* **Strict evidence validation:** `_validate_breaks()` requires string evidence IDs that match successful tool outputs, a supported `break_type` (`cash` or `quantity`), finite Decimal amounts, and variance arithmetic that matches the corresponding cited position evidence. Audit-only evidence cannot substantiate a cash or quantity finding.
+* **Defensive finding validation:** Malformed evidence IDs, break types, root-cause statuses, and finding structures are rejected without crashing the loop. Pydantic `ValidationError`, `TypeError`, and `ValueError` during `BreakFinding` construction are caught and the malformed candidate is skipped.
+* **Finite confidence handling:** Confidence must be finite and is constrained to `0.0–1.0`. Invalid values, booleans, `NaN`, and positive/negative infinity default to `0.5`; valid values outside the range are clamped.
+* **Timeout limitation:** Planner calls use `ThreadPoolExecutor`. A timed-out call can return control to the investigation loop, but Python cannot forcibly terminate a running thread. Repeated hung calls can leak background threads until process exit. Before connecting an untrusted or live LLM planner, use a process boundary or client/runtime with enforceable request timeouts. Tool-registry thread timeouts have the same general limitation.
+* **Intake recovery limitation:** If a process stops after an intake record is marked `RECEIVED` but before its outcome is written, an explicit recovery policy is needed. Such records should not be assumed to retry automatically.
 
-**13 passed in 1.63s — Python 3.13.17, pytest 9.2.0.**
+---
 
-Command:
+## 4. Verification
+
+| Check | Result | Scope |
+| :--- | :--- | :--- |
+| `test_stage_03.py` | **37 passed in 0.32s** | Local run on Windows, Python 3.13.17, pytest 9.2.0 |
+| Confidence validation | **Passed** | Non-finite/invalid inputs default to `0.5`; valid values are clamped to `0.0–1.0` |
+| Evidence validation | **Passed** | Unhashable/mixed evidence IDs and invalid break types rejected |
+| Malformed finding handling | **Passed** | Invalid root-cause status and Pydantic validation failure do not crash the loop |
+
+The 37-test run includes regression coverage for `NaN`, positive/negative infinity, malformed confidence strings and objects, booleans, confidence clamping, unhashable evidence IDs, invalid break types, unhashable root-cause status, Pydantic validation failure, and malformed planner findings.
+
+The supplied result establishes the local test outcome only; no GitHub Actions/CI result is asserted.
+
+---
+
+## 5. Quick Commands
+
+1. **Run the Stage 3 unit and integration suite from the repository root:**
 
 ```powershell
 python -m pytest stage_03_investigating_breaks_mcp/tests/test_stage_03.py -v
 ```
 
-The 13 tests cover missing-database handling, read-only enforcement, query parity, separate cash and quantity findings, insufficient evidence, audit-chain scope and tamper detection, intake deduplication and retry caps, malformed tool arguments, tool and planner timeouts, planner exceptions and invalid returns, evidence validation, and numeric parse-error handling.
+2. **Initialize or reset the synthetic disk ledger, only when a reset is intended:**
 
-This is a locally supplied test result; no GitHub Actions result is asserted here.
+```powershell
+python -m data.init_ledger
+```
+
+> **Warning — destructive reset:** `data.init_ledger` deletes an existing `data/finops_ledger.db` before recreating and seeding it. Running this command again destroys the current ledger contents. Use it only when you intentionally want to rebuild the synthetic fixture database and do not need to preserve existing data. It is not a harmless refresh.
 
 ---
 
-## 5. Handoff to Stage 4
+## 6. Stage 4 Handoff
 
-Stage 3 delivers a deterministic bounded investigation prototype, read-only access to the Stage 2 SQLite truth layer, intake deduplication and retry controls, audit-chain verification, and evidence-validated break findings.
+Stage 3 establishes a bounded diagnostic path over seeded financial position/cash evidence, with read-only investigation queries, separate intake idempotency handling, and validation that ties findings back to cited source rows.
 
-Stage 4 can extend the workflow with hybrid mandate retrieval, clause-level citations, and compliance grounding. Live LLM-driven planning and MCP protocol transport remain separate future integration tasks.
+Stage 4 (`stage_04_agentic_rag_compliance/`) adds mandate retrieval, clause-level citations, and compliance grounding. Preserve the Stage 3 separation between retrieved evidence, derived findings, and unresolved root-cause questions when adding retrieval-based context. Do not describe the current Stage 3 prototype as a live LLM ReAct agent or live MCP protocol server.

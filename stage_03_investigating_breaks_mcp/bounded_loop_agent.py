@@ -4,9 +4,11 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from pydantic import ValidationError
+import math
 import time
 from typing import Any
+
+from pydantic import ValidationError
 
 from .mcp_server import ReadOnlyLedgerMCPServer
 from .schemas import (
@@ -24,15 +26,6 @@ PlannerFn = Callable[[int, list[ToolCallRecord]], dict[str, Any]]
 SUPPORTED_BREAK_TYPES = frozenset({"cash", "quantity"})
 
 
-@dataclass(frozen=True)
-class LoopConfig:
-    max_steps: int = 6
-    wall_clock_deadline_s: float = 15.0
-    max_repeated_tool_calls: int = 3
-    planner_timeout_s: float = 5.0
-    strict_evidence_content_check: bool = True
-
-
 def _safe_decimal(val: Any) -> Decimal | None:
     if val is None or val == "" or isinstance(val, bool):
         return None
@@ -42,6 +35,13 @@ def _safe_decimal(val: Any) -> Decimal | None:
         return None
     return dec if dec.is_finite() else None
 
+@dataclass(frozen=True)
+class LoopConfig:
+    max_steps: int = 6
+    wall_clock_deadline_s: float = 15.0
+    max_repeated_tool_calls: int = 3
+    planner_timeout_s: float = 5.0
+    strict_evidence_content_check: bool = True
 
 class BoundedBreakInvestigator:
     """Bounded deterministic/ReAct-style break investigator backed by read-only MCP tools."""
@@ -365,7 +365,7 @@ class BoundedBreakInvestigator:
     def _matches_cited_position_evidence(
         cls,
         *,
-        break_type: str | None,
+        break_type: Any,
         account: str | None,
         instrument: str | None,
         expected_amount: Decimal,
@@ -374,7 +374,7 @@ class BoundedBreakInvestigator:
         cited_position_ids: list[str],
         position_evidence_rows: dict[str, list[dict[str, Any]]],
     ) -> bool:
-        if break_type not in SUPPORTED_BREAK_TYPES:
+        if not isinstance(break_type, str) or break_type not in SUPPORTED_BREAK_TYPES:
             return False
         if variance != (actual_amount - expected_amount):
             return False
@@ -430,7 +430,7 @@ class BoundedBreakInvestigator:
     ) -> list[BreakFinding]:
         if not isinstance(raw_breaks, list):
             return []
-        valid_set = set(valid_evidence_ids)
+        valid_set = {eid for eid in valid_evidence_ids if isinstance(eid, str)}
         position_rows = cls._position_evidence_rows_by_id(history or [])
         findings: list[BreakFinding] = []
 
@@ -440,7 +440,7 @@ class BoundedBreakInvestigator:
             raw_eids = item.get("evidence_ids")
             if not isinstance(raw_eids, list):
                 continue
-            cited = [eid for eid in raw_eids if eid in valid_set]
+            cited = [eid for eid in raw_eids if isinstance(eid, str) and eid in valid_set]
             if not cited:
                 continue
 
@@ -454,9 +454,12 @@ class BoundedBreakInvestigator:
             instrument = item.get("instrument")
             supporting = item.get("supporting_results")
             supporting_dict = supporting if isinstance(supporting, dict) else {}
-            break_type = supporting_dict.get("break_type")
+            raw_break_type = supporting_dict.get("break_type")
+            break_type = raw_break_type if isinstance(raw_break_type, str) else None
 
             raw_status = item.get("root_cause_status", RootCauseStatus.PARTIALLY_IDENTIFIED.value)
+            if not isinstance(raw_status, (str, RootCauseStatus)):
+                continue
             try:
                 status_val = RootCauseStatus(raw_status)
             except ValueError:
@@ -481,10 +484,16 @@ class BoundedBreakInvestigator:
                 ):
                     continue
 
-            try:
-                confidence = float(item.get("confidence", 0.5))
-            except (TypeError, ValueError):
+            raw_conf = item.get("confidence", 0.5)
+            if isinstance(raw_conf, bool):
                 confidence = 0.5
+            else:
+                try:
+                    confidence = float(raw_conf)
+                except (TypeError, ValueError):
+                    confidence = 0.5
+                if not math.isfinite(confidence):
+                    confidence = 0.5
 
             try:
                 findings.append(

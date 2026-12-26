@@ -1,6 +1,8 @@
 # Stage 1: Reading the Mess — LLMs, Tokens & Financial Determinism
 
-**Repository:** `finops-agentic-ai-2027` **Modules:** `shared/gemini_client.py` & `stage_01_llms_and_tokens/` **Status:** Completed & Baselined (`gemini-3.5-flash-lite` default cloud engine; `llama3.2:1b` default local SLM; 41/41 unit tests passing)
+**Repository:** `finops-agentic-ai-2027`
+**Modules:** `shared/gemini_client.py` & `stage_01_llms_and_tokens/`
+**Status:** Completed & Baselined (`gemini-3.5-flash-lite` default cloud engine; `llama3.2:1b` default local SLM; 41/41 unit tests passing)
 
 ---
 

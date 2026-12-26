@@ -1,6 +1,8 @@
 # Stage 2: Structured Outputs, Deterministic Tools & Immutable Audit Ledger
 
-**Repository:** `finops-agentic-ai-2027` | **Modules:** `data/init_ledger.py`, `stage_02_structured_outputs_tools/` | **Status:** Verified (51 tests passed in isolated runs; disk ledger can be initialized with `data/init_ledger.py`)
+**Repository:** `finops-agentic-ai-2027`
+**Modules:** `data/init_ledger.py`, `stage_02_structured_outputs_tools/`
+**Status:** Completed (51 tests passed in isolated runs; disk ledger can be initialized with `data/init_ledger.py`)
 
 ---
 
