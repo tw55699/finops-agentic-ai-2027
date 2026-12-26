@@ -2,7 +2,7 @@
 
 **Repository:** `finops-agentic-ai-2027`  
 **Module:** `stage_03_investigating_breaks_mcp/`  
-**Status:** Completed — Deterministic Bounded Investigation Prototype (37/37 Stage 3 tests passed)
+**Status:** Completed — Deterministic Bounded Investigation Prototype (50/50 Stage 3 tests passed)
 
 ---
 
@@ -63,12 +63,12 @@ finops-agentic-ai-2027/
 
 | Check | Result | Scope |
 | :--- | :--- | :--- |
-| `test_stage_03.py` | **37 passed in 0.32s** | Local run on Windows, Python 3.13.17, pytest 9.2.0 |
+| `test_stage_03.py` | **50 passed in 1.44s** | User-supplied local run of the consolidated integration and regression suite |
 | Confidence validation | **Passed** | Non-finite/invalid inputs default to `0.5`; valid values are clamped to `0.0–1.0` |
 | Evidence validation | **Passed** | Unhashable/mixed evidence IDs and invalid break types rejected |
 | Malformed finding handling | **Passed** | Invalid root-cause status and Pydantic validation failure do not crash the loop |
 
-The 37-test run includes regression coverage for `NaN`, positive/negative infinity, malformed confidence strings and objects, booleans, confidence clamping, unhashable evidence IDs, invalid break types, unhashable root-cause status, Pydantic validation failure, and malformed planner findings.
+The 50-test run combines the 13 restored integration tests with the 37-test validation regression suite. Coverage includes read-only enforcement, MCP/direct-query parity, seeded cash and quantity findings, audit-chain verification and tamper detection, intake deduplication and retry caps, tool/planner timeouts and errors, parse-error reporting, `NaN` and positive/negative infinity, malformed confidence strings and objects, booleans, confidence clamping, unhashable evidence IDs, invalid break types, unhashable root-cause status, Pydantic validation failure, and malformed planner findings.
 
 The supplied result establishes the local test outcome only; no GitHub Actions/CI result is asserted.
 
