@@ -189,7 +189,7 @@ finops-agentic-ai-2027/
   - Bounded tool/planner execution returns structured failure outcomes for errors and timeouts.
   - Findings cite appropriate position evidence and reconcile expected, actual, and variance values.
   - Audit-chain verification reports whether the full chain or only a limited prefix was checked.
-  - Stage 3 consolidated integration and regression suite: **50 passed in 1.44s** (user-supplied local run after merging the 13-test integration suite with the 37-test validation regression suite; local environment).
+  - Stage 3 test suite: **50 passed in 1.44s** (user-supplied local run; no GitHub Actions/CI result is asserted).
 
 ## 4.4 Stage 4: Checking the Rules — Agentic RAG, Hybrid Search & Context Engineering
 
