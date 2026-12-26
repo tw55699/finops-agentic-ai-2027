@@ -64,7 +64,7 @@ All models were evaluated using `stage_01_llms_and_tokens.benchmark_models` acro
 
 ---
 
-## 4\. Empirical Benchmark Results (December 14–15, 2026\)
+## 4\. Empirical Benchmark Results (December 14, 2026\)
 
 ### 4.1 Cross-Model Performance Summary
 
@@ -79,9 +79,9 @@ All models were evaluated using `stage_01_llms_and_tokens.benchmark_models` acro
 | `gemini:gemini-3.1-flash-lite` | `0.0` | **100.0%** (4/4) | `True` | 10,932.87\* | 270.2 | \$0.25 / \$1.50 | \$13.54 |
 | `gemini:gemini-3.1-flash-lite` | `0.3` | **100.0%** (4/4) | — | 2,491.05 | 270.2 | \$0.25 / \$1.50 | \$13.54 |
 | `gemini:gemini-3.1-flash-lite` | `0.7` | **100.0%** (4/4) | — | 2,030.07 | 270.2 | \$0.25 / \$1.50 | \$13.54 |
-| `gemini:gemini-3.5-flash-lite` (Dec 14\) | `0.0` | **100.0%** (4/4) | `True` | **691.50** | 269.2 | \$0.30 / \$2.50 | **\$20.01** |
-| `gemini:gemini-3.5-flash-lite` (Dec 14\) | `0.3` | **100.0%** (4/4) | — | 2,675.02 | 269.2 | \$0.30 / \$2.50 | **\$20.01** |
-| `gemini:gemini-3.5-flash-lite` (Dec 14\) | `0.7` | **100.0%** (4/4) | — | 1,213.68 | 269.2 | \$0.30 / \$2.50 | **\$20.01** |
+| `gemini:gemini-3.5-flash-lite` | `0.0` | **100.0%** (4/4) | `True` | **691.50** | 269.2 | \$0.30 / \$2.50 | **\$20.01** |
+| `gemini:gemini-3.5-flash-lite` | `0.3` | **100.0%** (4/4) | — | 2,675.02 | 269.2 | \$0.30 / \$2.50 | **\$20.01** |
+| `gemini:gemini-3.5-flash-lite` | `0.7` | **100.0%** (4/4) | — | 1,213.68 | 269.2 | \$0.30 / \$2.50 | **\$20.01** |
 
 *\*Note on latency & cost:* The `gemini-3.1-flash-lite` `T=0.0` sweep absorbed a transient `503` retry backoff on `MT541-003` (`40,089.32ms`), confirming end-to-end resilience without data loss. For `gemini-3.5-flash-lite` (`860` prompt tokens and `217` completion tokens per 4-fixture pass), standard paid pricing (`$0.30` input / `$2.50` output per 1M tokens) yields `$20.01` per 100,000 daily messages from the aggregate 4-fixture token cost (`$80.05` across 4 messages per 100k batch).
 
@@ -115,7 +115,7 @@ Scaling up to `llama3.2:3b` (\~`2.0 GB` quantized weights) solved `MT541-001` an
 
 ## 6\. Verification Gate Checklist
 
-- [x] **CLI Ingestion & Fixture Parsing:** Verified against `MT541` and `FEE_FEED` fixtures via `python -m stage_01_llms_and_tokens.benchmark_models` (including the 10-drift-run benchmark on December 15, 2026).  
+- [x] **CLI Ingestion & Fixture Parsing:** Verified against `MT541` and `FEE_FEED` fixtures via `python -m stage_01_llms_and_tokens.benchmark_models`.  
 - [x] **Zero-Drift Determinism:** Confirmed `is_zero_drift: true` across 10 consecutive runs at `temperature=0.0` on `MT541-001`.  
 - [x] **Token Economics & Cost Model:** Quantified token usage and 100k daily volume cost (`$0.00` local vs. `$20.01/day` on `gemini-3.5-flash-lite`).  
 - [x] **Shared Client & Offline Regression Suite:** All 41 unit tests passing across `shared/tests/test_gemini_client.py` and `stage_01_llms_and_tokens/tests/test_stage_01.py`.
