@@ -71,7 +71,7 @@ These are synthetic fixture values, not live market or custodian data.
 
 ### Stage 3 verification
 
-The consolidated Stage 3 suite now reports **50 passed in 1.44s** in the user's local environment. This run covers the 13 restored integration tests together with the validation and malformed-input regression tests from the earlier 37-test suite. The result is a user-supplied local run; it is not a GitHub Actions/CI result.
+Stage 3 test suite: **50 passed in 1.44s** (user-supplied local run; no GitHub Actions/CI result is asserted).
 
 ```powershell
 python -m pytest stage_03_investigating_breaks_mcp/tests/test_stage_03.py -v
