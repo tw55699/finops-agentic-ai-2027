@@ -42,40 +42,9 @@ The Stage 2 test suite previously reported **51 passing tests** in the user's lo
 
 ## Stage 3 — Bounded investigation of reconciliation breaks
 
-Stage 3 applies a bounded investigation workflow to a synthetic morning-break scenario.
+Stage 3 introduces a deterministic, bounded investigation prototype over synthetic cash and equity breaks. It uses read-only database tools, evidence-validated findings, audit-chain verification and separate intake idempotency controls.
 
-### Scenario
-
-The seeded fixture represents:
-
-- **Cash:** expected USD 4,200,000.00; observed USD 0.00; variance USD -4,200,000.00.
-- **Equity quantity:** expected 15,000 shares; observed 0; variance -15,000 shares.
-
-These are synthetic fixture values, not live market or custodian data.
-
-### Implemented components
-
-- **Read-only ledger interface (`mcp_server.py`):** predefined database operations, read-only SQLite connections, query-only mode and SQL authorizer controls. The interface exposes narrow operations rather than arbitrary SQL execution.
-- **Typed tool registry (`tool_registry.py`):** Pydantic-validated arguments, a fixed allow-list of tools, structured error responses, per-tool timeouts and tool-call result caching.
-- **Bounded investigation loop (`bounded_loop_agent.py`):** a configurable step limit, wall-clock deadline, planner timeout and repeated-tool-call guard.
-- **Evidence validation:** cash and quantity findings are checked against the corresponding position evidence and their reported variances.
-- **Audit verification:** SHA-256 chain verification checks the genesis link and entry hashes, and reports whether verification covered the full ledger or only a limited prefix.
-- **Intake idempotency:** business-message arrivals are tracked separately from tool-call caching, with controlled retry handling for exceptional outcomes.
-
-### Current limitations
-
-- The default planner is deterministic. The loop is structured to support a future LLM planner, but live LLM-driven ReAct behaviour has not yet been demonstrated.
-- The read-only interface is MCP-style in its tool separation and contracts; a live MCP protocol server/client integration has not yet been demonstrated.
-- Python thread timeouts return control to the caller but cannot forcibly stop a task that is already running. The current implementation documents this limitation; a process boundary or enforceable client/network timeout is preferable for untrusted or live LLM calls.
-- Findings are evidence-checked against the synthetic position rows. The scenario does not, by itself, prove the operational root cause of the cash and share breaks.
-
-### Stage 3 verification
-
-Stage 3 test suite: **50 passed in 1.44s** (user-supplied local run; no GitHub Actions/CI result is asserted).
-
-```powershell
-python -m pytest stage_03_investigating_breaks_mcp/tests/test_stage_03.py -v
-```
+The current implementation is not yet a live LLM-driven ReAct agent or MCP protocol server. See the [Stage 3 documentation](docs/S03_Bounded_Investigations_and_MCP.md) for architecture, limitations and verification details.
 
 ## Quick start
 
