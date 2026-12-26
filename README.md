@@ -38,13 +38,18 @@ Stage 2 establishes the deterministic financial and audit foundation used by lat
 - **Auditability:** audit entries are SHA-256 hash-chained. SQLite triggers block ordinary updates and deletions, while the hash chain makes tampering detectable. This is tamper-evident rather than tamper-proof against a privileged actor who can alter the database file and its schema.
 - **Reconciliation:** settlement amounts are retained and compared with independently computed expected amounts; variances and reconciliation statuses are recorded.
 
-The Stage 2 test suite previously reported **51 passing tests** in the user's local environment. Re-run the suite against the current checkout to verify the present state.
-
 ## Stage 3 — Bounded investigation of reconciliation breaks
 
-Stage 3 introduces a deterministic, bounded investigation prototype over synthetic cash and equity breaks. It uses read-only database tools, evidence-validated findings, audit-chain verification and separate intake idempotency controls.
+Stage 3 introduces a bounded investigation workflow to diagnose synthetic cash and equity reconciliation breaks using controlled database tools and evidence-based findings.
 
-The current implementation is not yet a live LLM-driven ReAct agent or MCP protocol server. See the [Stage 3 documentation](docs/S03_Bounded_Investigations_and_MCP.md) for architecture, limitations and verification details.
+- **Read-only access:** SQLite investigation queries use read-only connections, query-only mode and SQL authorizer controls to prevent database mutations.
+- **Tool orchestration:** a typed tool registry validates arguments, restricts execution to an allow-list and handles tool-call timeouts and deduplication.
+- **Bounded investigation:** a configurable investigation loop enforces step limits, execution deadlines, planner timeouts and repeated-tool-call limits.
+- **Evidence validation:** cash and quantity findings are checked against source position evidence, including expected values, observed values and calculated variances.
+- **Auditability:** SHA-256 audit-chain verification checks ledger integrity and reports the scope of verification.
+- **Intake idempotency:** incoming business messages are tracked separately from tool calls, with controlled retry handling for exceptional outcomes.
+
+The seeded scenario contains a **$4.2 million cash deficit** and **15,000 unaccounted equity shares**. These are synthetic fixture values, not evidence of a real operational incident or independently established root cause. The current implementation uses a deterministic planner and an in-process MCP-style interface; live LLM-driven ReAct behaviour and MCP protocol integration have not yet been demonstrated.
 
 ## Quick start
 
