@@ -63,12 +63,12 @@ finops-agentic-ai-2027/
 
 | Check | Result | Scope |
 | :--- | :--- | :--- |
-| `test_stage_03.py` | **50 passed in 1.44s** | User-supplied local run of the consolidated integration and regression suite |
+| `test_stage_03.py` | **50 passed in 1.44s** | User-supplied local run |
 | Confidence validation | **Passed** | Non-finite/invalid inputs default to `0.5`; valid values are clamped to `0.0–1.0` |
 | Evidence validation | **Passed** | Unhashable/mixed evidence IDs and invalid break types rejected |
 | Malformed finding handling | **Passed** | Invalid root-cause status and Pydantic validation failure do not crash the loop |
 
-The 50-test run combines the 13 restored integration tests with the 37-test validation regression suite. Coverage includes read-only enforcement, MCP/direct-query parity, seeded cash and quantity findings, audit-chain verification and tamper detection, intake deduplication and retry caps, tool/planner timeouts and errors, parse-error reporting, `NaN` and positive/negative infinity, malformed confidence strings and objects, booleans, confidence clamping, unhashable evidence IDs, invalid break types, unhashable root-cause status, Pydantic validation failure, and malformed planner findings.
+Coverage includes read-only enforcement, MCP/direct-query parity, seeded cash and quantity findings, audit-chain verification and tamper detection, intake deduplication and retry caps, tool/planner timeouts and errors, parse-error reporting, `NaN` and positive/negative infinity, malformed confidence strings and objects, booleans, confidence clamping, unhashable evidence IDs, invalid break types, unhashable root-cause status, Pydantic validation failure, and malformed planner findings.
 
 The supplied result establishes the local test outcome only; no GitHub Actions/CI result is asserted.
 
