@@ -71,7 +71,7 @@ These are synthetic fixture values, not live market or custodian data.
 
 ### Stage 3 verification
 
-The previously supplied local run reported **37 passed in 0.32s** on Windows, Python 3.13.17 and pytest 9.2.0. The consolidated Stage 3 test file has since been updated to retain the earlier integration tests alongside the newer validation regressions; rerun it before treating that result as the current combined-suite result.
+The consolidated Stage 3 suite now reports **50 passed in 1.44s** in the user's local environment. This run covers the 13 restored integration tests together with the validation and malformed-input regression tests from the earlier 37-test suite. The result is a user-supplied local run; it is not a GitHub Actions/CI result.
 
 ```powershell
 python -m pytest stage_03_investigating_breaks_mcp/tests/test_stage_03.py -v
